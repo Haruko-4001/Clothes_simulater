@@ -54,6 +54,12 @@ def _png(width: int = 64, height: int = 64) -> bytes:
     return buf.getvalue()
 
 
+def _bmp(width: int = 64, height: int = 64) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), (30, 60, 90)).save(buf, format="BMP")
+    return buf.getvalue()
+
+
 def _client(session: FakeSession):
     app = serve.create_app(session)
     app.config.update(TESTING=True)
@@ -112,6 +118,16 @@ def test_upload_rejects_non_image_content_type(client_and_session):
     assert response.status_code == 415
 
 
+def test_upload_rejects_unsupported_decoded_format(client_and_session):
+    client, _ = client_and_session
+    response = client.post(
+        "/api/garment",
+        data={"image": (io.BytesIO(_bmp()), "g.bmp", "image/bmp")},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 415
+
+
 def test_upload_rejects_tiny_images(client_and_session):
     client, _ = client_and_session
     response = client.post(
@@ -158,9 +174,11 @@ def test_parse_args_matches_main_defaults_and_accepts_backend_flags():
             "--keyframe-backend", "fashn",
             "--grad-backend", "warp",
             "--self-collision",
+            "--allow-remote",
         ]
     )
     assert args.mode == "real"
     assert args.keyframe_backend == "fashn"
     assert args.grad_backend == "warp"
     assert args.self_collision is True
+    assert args.allow_remote is True

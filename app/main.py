@@ -29,7 +29,7 @@ from tryon.asset.material_prior import FABRIC_PRESETS  # noqa: E402
 from tryon.calibration.identifier import calibration_process_worker  # noqa: E402
 from tryon.config import Config, load_config  # noqa: E402
 from tryon.display import HeadlessDisplay, WindowDisplay  # noqa: E402
-from tryon.factory import build  # noqa: E402
+from tryon.factory import active_backends, build  # noqa: E402
 from tryon.interaction.state_machine import (  # noqa: E402
     AssetState,
     AssetStateMachine,
@@ -271,14 +271,8 @@ class MockRunner:
         self.hud_texts: list[str] = []
 
     # ------------------------------------------------------------------
-    def swap_garment(self, image: np.ndarray) -> dict[str, Any]:
-        """Rebuild the asset from a new garment image and reset the simulation.
-
-        This is the product's core user action ("try another garment"), so it
-        lives on the runner instead of being re-implemented by each front end.
-        Pipeline A runs synchronously here; callers that need to stay
-        responsive should invoke it off the render thread.
-        """
+    def prepare_garment(self, image: np.ndarray):
+        """Build a new asset without mutating the runner (pipeline A only)."""
         asset = self.asset_builder.build(
             image, timeout_s=float(self.cfg.require("asset.offline_timeout_s"))
         )
@@ -293,6 +287,11 @@ class MockRunner:
             )
         else:
             world = asset
+        return asset, world, self._asset_summary(asset)
+
+    def apply_garment(self, prepared) -> dict[str, Any]:
+        """Install a prepared asset and reset the simulation (no pipeline A work)."""
+        asset, world, summary = prepared
         self.asset = asset
         self.world_asset = world
         self.phys = self.physics.initial_state(world)
@@ -304,6 +303,9 @@ class MockRunner:
             clear_cache()
         except Exception:
             pass
+        return summary
+
+    def _asset_summary(self, asset) -> dict[str, Any]:
         return {
             "asset_id": asset.asset_id,
             "version": asset.version,
@@ -317,6 +319,10 @@ class MockRunner:
             "needs_human_review": asset.needs_human_review,
         }
 
+    def swap_garment(self, image: np.ndarray) -> dict[str, Any]:
+        """Synchronous convenience path; LiveSession splits prepare/apply."""
+        return self.apply_garment(self.prepare_garment(image))
+
     # ------------------------------------------------------------------
     def status_payload(self) -> dict[str, Any]:
         """JSON status for a UI: framing, material, physics, timing."""
@@ -326,6 +332,7 @@ class MockRunner:
         return {
             "ready": True,
             "frame_id": getattr(self, "frame_id", 0),
+            "active_backends": active_backends(self.components),
             "asset": {
                 "id": self.asset.asset_id,
                 "version": self.asset.version,
@@ -712,6 +719,7 @@ class MockRunner:
             "spec_version": "v2.0",
             "frames": len(self.display_times),
             "elapsed_s": elapsed,
+            "active_backends": active_backends(self.components),
             "asset": {
                 "asset_id": self.asset.asset_id,
                 "version": self.asset.version,

@@ -1,7 +1,7 @@
 {
   "spec_version": "v2.0",
   "mode": "mock",
-  "generated_at": "2026-11-28T04:32:12.797781+00:00",
+  "generated_at": "2026-11-30T15:55:55.113972+00:00",
   "authority": "SPEC.md §0 AGENT_INSTRUCTIONS / Appendix F; CLAUDE.md points here",
   "files": [
     {
@@ -1089,7 +1089,20 @@
         "test_upload_rebuilds_the_asset_and_returns_its_summary",
         "test_parse_args_matches_main_defaults_and_accepts_backend_flags"
       ],
-      "notes": "Flask test-client coverage for app/serve.py: page shell, config/status/frame endpoints, upload MIME + pixel-budget rejection, and serve/main CLI parity. No sockets or background thread."
+      "notes": "Flask test-client coverage for app/serve.py: page shell, config/status/frame endpoints, upload MIME + pixel-budget + decoded-format rejection, and serve/main CLI parity. No sockets or background thread."
+    },
+    {
+      "path": "tests/test_live_session.py",
+      "status": "REAL",
+      "category": "test",
+      "symbols": [
+        "FakeRunner",
+        "test_producer_advances_and_status_has_serve_block",
+        "test_swap_builds_off_thread_and_installs_under_lock",
+        "test_latest_jpeg_is_cached_by_frame_id",
+        "test_swap_failure_records_error_and_clears_busy"
+      ],
+      "notes": "LiveSession concurrency tests: producer progress, async prepare/apply swap (stream keeps stepping old asset), frame-id JPEG cache, and swap error visibility. Uses a fake runner, no GPU."
     },
     {
       "path": "tests/test_math.py",
@@ -1209,7 +1222,7 @@
       "accept_cmd": "make test && make eval-report",
       "equivalent_cmd": "No GNU make on this host: `make X` executed as `python scripts/make.py X`; mock-run forwards --log to a path outside the repo to protect the tracked sample log",
       "result": "PASS",
-      "tests_passed": 110
+      "tests_passed": 116
     }
   ],
   "not_implemented": [
@@ -1289,9 +1302,9 @@
     "Self-collision is vertex-level hash-grid repulsion behind physics.self_collision (default false); point-triangle collision and cloth self-contact resolution remain unimplemented.",
     "Warp physics measures 5.27 ms/step at the 5936-vertex budget point: 3.2x inside the 60 Hz requirement but ~5% above the SPEC §8 '<=5 ms @ N=6000' figure. numpy is 66 ms/step at the same size.",
     "MediaPipe trackers use the legacy Solutions API (mp.solutions.*) whose lifetime is not guaranteed across major versions; a future removal surfaces as E_ADAPTER_FALLBACK rather than a crash, but the real path would degrade to Stub.",
-    "app/serve.py is a local development preview: Flask's built-in server, bound to 127.0.0.1, with no auth/TLS/rate limits. Exposing it beyond localhost requires a production WSGI server plus an authenticating reverse proxy; the UI/API contract is not yet hardened for multi-tenant SaaS.",
+    "app/serve.py is a local development preview: Flask's built-in server, bound to 127.0.0.1, with no auth/TLS/rate limits. Non-loopback binds now require --allow-remote, /stream is capped (default 2), uploads are gated by decoded Pillow format + 24 MP, and garment rebuilds run prepare-off-thread/apply-under-lock; production still needs a WSGI server plus an authenticating reverse proxy.",
     "The current XPBD contact path has no formal non-penetration guarantee like OGC/IPC: it projects end-point penetrations and clamps per-substep displacement. DAT is available only inside the optional Newton backend; OGC and pyuipc are not integrated, so a formal guarantee on the default path would require further work.",
-    "The optional Newton VBD backend is experimental: its soft contacts still report residual penetration (4/480 and 24/1560 after 20 steps), the first run compiles Warp kernels for 1-2 minutes, and its energy numbers are not comparable with XPBD. The default XPBD path is unchanged."
+    "The optional Newton VBD backend is experimental: its soft contacts still report residual penetration (4/480 and 24/1560 after 20 steps), the first run compiles Warp kernels for 1-2 minutes, and its energy numbers are not comparable with XPBD. The default XPBD path is unchanged. The extra is pinned to newton>=1.8,<1.10 on Python>=3.11 with warp-lang>=1.19."
   ],
   "dod": [
     {
@@ -1301,7 +1314,7 @@
     {
       "item": "make test all green (12 SPEC files)",
       "status": "PASS",
-      "note": "12 SPEC files + 4 regression files; 110 tests, 0 skip on the build host (warp/cv2/newton installed, mediapipe absent)"
+      "note": "12 SPEC files + 5 regression files; 116 tests, 0 skip on the build host (warp/cv2/newton/flask installed, mediapipe absent)"
     },
     {
       "item": "README has three commands, non-promises, empty measured table",

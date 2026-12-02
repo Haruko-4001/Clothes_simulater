@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tryon"
-version = "0.2.0"
+version = "0.3.0"
 description = "Any-garment realtime virtual try-on — spec v2.0 mock-first reference implementation"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,7 +31,8 @@ engine = [
 # Optional experimental physics backend. Newton's VBD solver is built on Warp;
 # it is NOT part of the default install and falls back to XPBD when absent.
 newton = [
-  "newton>=1.8",
+  'newton>=1.8,<1.10; python_version >= "3.11"',
+  "warp-lang>=1.19",
 ]
 # P1 perception (real/hybrid modes only). The adapters use the legacy
 # Solutions API (mp.solutions.pose / mp.solutions.hands), which is only

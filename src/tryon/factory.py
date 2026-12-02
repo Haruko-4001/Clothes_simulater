@@ -58,6 +58,24 @@ def _try(primary, stub, label: str, *args, **kwargs):
     return stub(*args, **kwargs)
 
 
+_BACKEND_COMPONENTS = {
+    "physics": "PhysicsSolver",
+    "render": "Renderer",
+    "geometry": "GeometryEstimator",
+    "body": "BodyTracker",
+    "keyframe": "KeyframeTryOn",
+}
+
+
+def active_backends(components: dict[str, Any]) -> dict[str, str]:
+    """Class names actually instantiated (including stubs after fallback)."""
+    return {
+        name: type(components[key]).__name__
+        for name, key in _BACKEND_COMPONENTS.items()
+        if key in components
+    }
+
+
 def build(cfg: Config) -> dict[str, Any]:
     mode = str(cfg.get("mode", "mock"))
     gate = LicenseGate(cfg)
@@ -188,4 +206,4 @@ def build(cfg: Config) -> dict[str, Any]:
     }
 
 
-__all__ = ["build"]
+__all__ = ["build", "active_backends"]

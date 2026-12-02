@@ -128,7 +128,7 @@ python -m app.cli doctor
 |---|---|---|
 | Warp XPBD（当前） | **采用** | 实时主链路；5936 顶点 5.27 ms/步，测试穿透 0 |
 | OGC / Planar-DAT（无穿透截断） | **部分采用** | DAT 已作为 Newton VBD 的 `rigid_soft_enable_dat` 启用；OGC 接触模型本身未接入，核心 XPBD 接触路径未改 |
-| Newton VBD（`pip install newton`，Apache-2.0） | **可选后端（实验）** | `physics.solver: newton_vbd` + `.[newton]`；544 顶点约 4.9 ms/步、[28,20] 约 4.8 ms/步；软接触仍有少量穿透，默认仍用 XPBD |
+| Newton VBD（`pip install newton`，Apache-2.0） | **可选后端（实验）** | `physics.solver: newton_vbd` + `.[newton]`（Python >=3.11）；544 顶点约 4.9 ms/步、[28,20] 约 4.8 ms/步；软接触仍有少量穿透，默认仍用 XPBD |
 | pyuipc / libuipc（Stiff-GIPC） | **仅离线** | IPC 非穿透 ground truth；CUDA/C++，不进实时循环 |
 | MuJoCo 4.0 / Genesis World 1.0 | **不采用** | 机器人/通用仿真抽象，不是服装管线；仅作参考 |
 

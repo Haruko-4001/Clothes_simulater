@@ -65,6 +65,11 @@ case "$ONLY" in
     clone PhysGaussian https://github.com/XPandora/PhysGaussian
     echo "PhysGaussian: MPM + 3DGS; render layer only (TODO)."
     ;;
+  newton)
+    echo "[pip] installing optional Newton VBD backend"
+    python -m pip install -e "$ROOT[newton]"
+    echo "Newton VBD installed. Select with --physics-solver newton_vbd."
+    ;;
   engine)
     echo "[pip] installing local engine backends (warp-lang + opencv)"
     python -m pip install -e "$ROOT[engine]"

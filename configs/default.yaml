@@ -42,6 +42,7 @@ physics:                         # §10.1
   newton_dat_interval: true
   newton_collapse_shell: true    # collapse the double-sided shell per panel
   newton_contact_gap: 0.01
+  newton_contact_buffer: 1024    # per-body particle contact buffer
   newton_seam_ke: 1.0e3
 perception:                      # P1 real adapters (real/hybrid mode)
   body_backend: mediapipe        # mediapipe|legacy

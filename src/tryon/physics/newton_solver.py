@@ -368,6 +368,9 @@ class NewtonVBDSolver:
             iterations=iterations,
             particle_enable_self_contact=self_contact,
             collision_pipeline=collision_pipeline,
+            rigid_body_particle_contact_buffer_size=int(
+                self.cfg.get("physics.newton_contact_buffer", 1024) or 1024
+            ),
             # DAT (Divide and Truncate) is the penetration-free rigid-soft
             # mechanism discussed in the engine evaluation; keep it opt-out.
             rigid_soft_enable_dat=bool(self.cfg.get("physics.newton_dat", True)),

@@ -192,21 +192,30 @@ fetch('/api/config').then(r=>r.json()).then(c=>{
 class LiveSession:
     """Single producer thread advancing the runner; readers get the last frame."""
 
-    def __init__(self, cfg, garment_image: np.ndarray, target_fps: float = 30.0) -> None:
-        from app.main import MockRunner
-
+    def __init__(
+        self,
+        cfg,
+        garment_image: np.ndarray,
+        target_fps: float = 30.0,
+        runner=None,
+    ) -> None:
         self.cfg = cfg
-        self.runner = MockRunner(
-            cfg,
-            garment_image=garment_image,
-            log_path=Path(cfg.get("serve.log_path", REPO_ROOT / "var/logs/serve.jsonl")),
-            headless=True,
-            enable_keyframes=True,
-            enable_calibration=True,
-        )
+        if runner is None:
+            from app.main import MockRunner
+
+            runner = MockRunner(
+                cfg,
+                garment_image=garment_image,
+                log_path=Path(cfg.get("serve.log_path", REPO_ROOT / "var/logs/serve.jsonl")),
+                headless=True,
+                enable_keyframes=True,
+                enable_calibration=True,
+            )
+        self.runner = runner
         self.period = 1.0 / max(target_fps, 1.0)
         self._lock = threading.RLock()
         self._jpeg_lock = threading.Lock()
+        self._swap_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="tryon-live", daemon=True)
         self.frames = 0
@@ -255,9 +264,11 @@ class LiveSession:
         with self._lock:
             frame_id = getattr(self.runner, "frame_id", 0)
             image = getattr(self.runner.display, "last_image", None)
-            if image is None:
-                return None
-            image = np.array(image, copy=True)
+        if image is None:
+            return None
+        # Display frames are freshly allocated each iteration, so the copy can
+        # happen outside the runner lock (it was the remaining 1080p stall).
+        image = np.array(image, copy=True)
         with self._jpeg_lock:
             if self._jpeg is not None and frame_id <= self._jpeg_id:
                 return self._jpeg
@@ -276,33 +287,42 @@ class LiveSession:
             }
             return payload
 
+    def frame_id(self) -> int:
+        with self._lock:
+            return int(getattr(self.runner, "frame_id", 0))
+
     def active_backends(self) -> dict[str, str]:
         """Class names actually instantiated (stub fallbacks included)."""
-        components = getattr(self.runner, "components", {})
-        mapping = {
-            "physics": "PhysicsSolver",
-            "render": "Renderer",
-            "geometry": "GeometryEstimator",
-            "body": "BodyTracker",
-            "keyframe": "KeyframeTryOn",
-        }
-        return {
-            name: type(components[key]).__name__
-            for name, key in mapping.items()
-            if key in components
-        }
+        from tryon.factory import active_backends
+
+        return active_backends(getattr(self.runner, "components", {}))
 
     def swap(self, image: np.ndarray) -> dict[str, Any]:
-        with self._lock:
-            self.swapping = True
-            self.last_error = None
+        """Rebuild pipeline A off the physics thread, then install under lock.
+
+        The producer keeps stepping the old asset while the new one is built;
+        only the install (physics reset) is serialized, so the stream never
+        freezes for the duration of segmentation/geometry/repair.
+        """
+        with self._swap_lock:
+            with self._lock:
+                self.swapping = True
+                self.last_error = None
             try:
-                return self.runner.swap_garment(image)
+                prepare = getattr(self.runner, "prepare_garment", None)
+                apply = getattr(self.runner, "apply_garment", None)
+                if prepare is not None and apply is not None:
+                    prepared = prepare(image)
+                    with self._lock:
+                        return apply(prepared)
+                with self._lock:
+                    return self.runner.swap_garment(image)
             except Exception as exc:
                 self._record_error("swap", exc)
                 raise
             finally:
-                self.swapping = False
+                with self._lock:
+                    self.swapping = False
 
 
 def _encode_jpeg(image: np.ndarray) -> bytes:
@@ -329,6 +349,8 @@ def create_app(session: LiveSession):
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+    max_streams = max(1, int(session.cfg.get("serve.max_streams", 2) or 2))
+    stream_slots = threading.BoundedSemaphore(max_streams)
 
     @app.get("/")
     def index():
@@ -363,14 +385,27 @@ def create_app(session: LiveSession):
 
     @app.get("/stream")
     def stream():
+        if not stream_slots.acquire(blocking=False):
+            return Response(
+                "too many concurrent streams", status=503, mimetype="text/plain"
+            )
+
         def gen():
-            while True:
-                blob = session.latest_jpeg()
-                if blob is not None:
-                    yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(
-                        len(blob)
-                    ).encode() + b"\r\n\r\n" + blob + b"\r\n"
-                time.sleep(1.0 / 30.0)
+            period = float(getattr(session, "period", 1.0 / 30.0))
+            last_frame = -1
+            try:
+                while True:
+                    frame_id = session.frame_id()
+                    if frame_id != last_frame:
+                        blob = session.latest_jpeg()
+                        if blob is not None:
+                            yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(
+                                len(blob)
+                            ).encode() + b"\r\n\r\n" + blob + b"\r\n"
+                            last_frame = frame_id
+                    time.sleep(period)
+            finally:
+                stream_slots.release()
 
         return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
@@ -381,12 +416,17 @@ def create_app(session: LiveSession):
         f = request.files.get("image")
         if f is None:
             return jsonify({"ok": False, "error": "no image part"}), 400
-        if f.mimetype and not str(f.mimetype).startswith("image/"):
-            return jsonify(
-                {"ok": False, "error": f"unsupported content type: {f.mimetype}"}
-            ), 415
+        mime = str(f.mimetype or "")
+        # Browsers occasionally send octet-stream for a valid image; the real
+        # gate is the decoded Pillow format below.
+        if mime and not mime.startswith("image/") and mime != "application/octet-stream":
+            return jsonify({"ok": False, "error": f"unsupported content type: {mime}"}), 415
         try:
             pil = Image.open(f.stream)
+            if str(pil.format or "").upper() not in {"PNG", "JPEG", "WEBP"}:
+                return jsonify(
+                    {"ok": False, "error": f"unsupported image format: {pil.format}"}
+                ), 415
             width, height = pil.size
             if width * height > MAX_UPLOAD_PIXELS:
                 return jsonify(
@@ -451,6 +491,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Web product shell for the try-on loop")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow binding a non-loopback host (unauthenticated development server)",
+    )
     # None (not "mock") so configs/real.yaml and configs/hybrid.yaml are not
     # silently overridden; this mirrors app.main.parse_args.
     p.add_argument("--mode", default=None, choices=["mock", "real", "hybrid"])
@@ -499,6 +544,14 @@ def main(argv: list[str] | None = None) -> int:
         cfg.set("asset.mesh_resolution", [int(args.mesh_resolution[0]), int(args.mesh_resolution[1])])
 
     if args.host not in {"127.0.0.1", "localhost", "::1"}:
+        if not args.allow_remote:
+            print(
+                "[serve] refusing to bind "
+                f"{args.host}: this is an unauthenticated development server. "
+                "Pass --allow-remote only behind a TLS/authenticating reverse proxy.",
+                file=sys.stderr,
+            )
+            return 2
         print(
             "[serve] WARNING: binding to "
             f"{args.host} exposes an unauthenticated development server. "

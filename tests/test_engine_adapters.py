@@ -805,6 +805,30 @@ def test_newton_vbd_optional_backend_steps_and_preserves_shape(mock_cfg):
     assert solver.last_penetration_count >= 0
 
 
+def test_newton_vbd_seams_survive_and_stay_finite_for_30_steps(mock_cfg):
+    """Newton seams must become springs and remain numerically stable."""
+    from tryon.factory import build
+    from tryon.physics.newton_solver import NewtonVBDSolver, _NEWTON_AVAILABLE
+
+    if not _NEWTON_AVAILABLE:
+        pytest.skip("newton is not installed")
+    cfg = _pattern_cfg(mock_cfg)
+    components = build(cfg)
+    asset = components["AssetBuilder"].build(_mask_tee(), timeout_s=120.0)
+    solver = NewtonVBDSolver(cfg)
+    state = solver.initial_state(asset)
+    assert len(asset.rest_mesh.seams) > 0
+    # Collapsing outer/inner layers can merge duplicate seam pairs; at least
+    # one spring per surviving seam must exist.
+    assert 0 < solver.model.spring_count <= len(asset.rest_mesh.seams)
+
+    for _ in range(30):
+        state = solver.step(state, asset, [], 1.0 / 60.0)
+    assert np.all(np.isfinite(state.positions))
+    assert np.isfinite(state.energy)
+    assert state.step == 30
+
+
 def test_factory_routes_newton_when_installed(mock_cfg):
     from tryon.factory import build
     from tryon.physics.newton_solver import NewtonVBDSolver, _NEWTON_AVAILABLE

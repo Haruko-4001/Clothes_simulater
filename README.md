@@ -15,10 +15,10 @@ make serve          # 或 python -m app.serve --physics-solver warp --render-bac
 ```
 
 - 实时 MJPEG 流（`/stream`）+ 状态面板（`/api/status`）
-- 拖入衣服图片即换装（`/api/garment`，管线 A 同步重建资产）
+- 拖入衣服图片即换装（`/api/garment`：管线 A 在模拟线程外重建，安装时短暂加锁，视频流不冻结）
 - 能力自检（`/api/doctor` 与 `python -m app.cli doctor`）会逐项告诉你哪些后端在本机真的可用、哪些会回退 Stub
 
-> **边界**：`app/serve.py` 是**本机开发预览**，默认只绑定 `127.0.0.1`，没有鉴权、TLS、限流或连接数上限。对外提供服务前必须换成生产 WSGI（如 gunicorn/waitress）+ 反向代理，并在代理层做 TLS 与访问控制。
+> **边界**：`app/serve.py` 是**本机开发预览**，默认只绑定 `127.0.0.1`，没有鉴权、TLS、限流或连接数上限。绑定非 loopback 地址时必须显式传 `--allow-remote`，且应放在生产 WSGI（如 gunicorn/waitress）+ 反向代理之后，在代理层做 TLS 与访问控制；`/stream` 默认最多 2 路并发。
 
 ## 三条命令
 
@@ -29,7 +29,7 @@ make mock-run
 # 2) 管线 A：单张衣服图冷启动资产（G1 门禁 + 注册表）
 make bootstrap-asset IMG=assets/samples/garment.png
 
-# 3) 全量测试（SPEC §16 的 12 个规格文件 + 4 个回归文件）
+# 3) 全量测试（SPEC §16 的 12 个规格文件 + 5 个回归文件）
 make test
 ```
 
@@ -45,7 +45,7 @@ python -m app.cli selfcheck
 python -m pip install -e ".[engine]"     # 或 make install-engine
 # 可选感知依赖（MediaPipe；无 CPython 3.13 轮子，需 3.10–3.12）
 python -m pip install -e ".[perception]"
-# 可选 Newton VBD 物理后端（实验；首次运行有 1–2 分钟 kernel 编译）
+# 可选 Newton VBD 物理后端（实验；Python >=3.11，首次运行有 1–2 分钟 kernel 编译）
 python -m pip install -e ".[newton]"     # 或 make install-newton
 
 # P0 引擎栈
@@ -163,7 +163,7 @@ python scripts\make.py test
 
 ## 已实现 / 未实现（诚实声明）
 
-**已实现（mock 路径）**：数学层、封闭双面壳几何与 G1/G2、**柱面 UV 贴图（花纹保真）**、XPBD 物理、接触/释放/回弹、四态取景门禁、异步关键帧与 6 帧融合、HUD、三状态机、有限差分雅可比、LM/EKF、三闸门、许可门禁、注册表版本/TTL、**Web 产品壳（实时流/状态/换衣）**、12 个规格测试文件 + 4 个回归文件、300 帧主循环。
+**已实现（mock 路径）**：数学层、封闭双面壳几何与 G1/G2、**柱面 UV 贴图（花纹保真）**、XPBD 物理、接触/释放/回弹、四态取景门禁、异步关键帧与 6 帧融合、HUD、三状态机、有限差分雅可比、LM/EKF、三闸门、许可门禁、注册表版本/TTL、**Web 产品壳（实时流/状态/换衣）**、12 个规格测试文件 + 5 个回归文件、300 帧主循环。
 
 **P0–P4 引擎升级（2026-11，本机已验证）**：
 
@@ -243,9 +243,9 @@ SPEC §16 / §19 / 附录 E 规定 **12 个规格测试文件**，数量不变�
 
 `test_math / test_types / test_asset_stub / test_physics_stub / test_state_machines / test_framing_gate / test_calibration_gates / test_identifiability / test_fps_bookkeeping / test_fusion / test_license_gate / test_end_to_end_mock`
 
-另有 **3 个额外回归文件**（不属于 §16 的规格矩阵，已在 `STRUCTURED_REPORT.json` 的 `deviations` 中登记）：
+另有 **5 个额外回归文件**（不属于 §16 的规格矩阵，已在 `STRUCTURED_REPORT.json` 的 `deviations` 中登记）：
 
-`test_json_safety`（严格 JSON 输出）/ `test_make_runner`（Windows 入口参数透传）/ `test_engine_adapters`（P0–P4 引擎后端：Warp 物理、OpenCV 渲染、MediaPipe 追踪、FASHN 客户端、轮廓几何、Warp 反传梯度）
+`test_json_safety`（严格 JSON 输出）/ `test_make_runner`（Windows 入口参数透传）/ `test_engine_adapters`（P0–P4 引擎后端：Warp 物理、OpenCV 渲染、MediaPipe 追踪、FASHN 客户端、轮廓几何、Warp 反传梯度、Newton VBD）/ `test_serve`（Flask HTTP 端点）/ `test_live_session`（LiveSession 线程与异步换装）
 
 ## 逐 Phase 验收（无 GNU make / Windows）
 
