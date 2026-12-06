@@ -393,7 +393,7 @@ class NewtonVBDSolver:
     # ------------------------------------------------------------------
     def initial_state(self, asset: GarmentAsset) -> PhysicsState:
         c = self._ensure_constraints(asset)
-        self._build_model(asset)
+        self._ensure_model(asset)
         positions = np.asarray(asset.rest_mesh.vertices, dtype=np.float64).copy()
         self._last_stable = PhysicsState(
             positions=positions.copy(),
@@ -407,6 +407,18 @@ class NewtonVBDSolver:
         self._target_step.clear()
         self.asset = asset
         return self._last_stable.copy()
+
+    def prepare_for_asset(self, asset: GarmentAsset):
+        """Build a fresh solver/model for a new asset off the active thread.
+
+        LiveSession calls this during prepare_garment(), so the potentially
+        expensive Newton ModelBuilder/SolverVBD construction never runs while
+        holding the runner lock. The returned solver replaces the old one only
+        in apply_garment().
+        """
+        solver = NewtonVBDSolver(self.cfg)
+        state = solver.initial_state(asset)
+        return solver, state
 
     def reset(self, asset: GarmentAsset) -> PhysicsState:
         return self.initial_state(asset)

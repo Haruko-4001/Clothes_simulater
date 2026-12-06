@@ -287,14 +287,28 @@ class MockRunner:
             )
         else:
             world = asset
-        return asset, world, self._asset_summary(asset)
+        prepared_physics = None
+        prepare_physics = getattr(self.physics, "prepare_for_asset", None)
+        if prepare_physics is not None:
+            # Newton's ModelBuilder/SolverVBD construction is expensive; build
+            # the replacement solver here, off the LiveSession runner lock.
+            prepared_physics = prepare_physics(world)
+        return asset, world, self._asset_summary(asset), prepared_physics
 
     def apply_garment(self, prepared) -> dict[str, Any]:
         """Install a prepared asset and reset the simulation (no pipeline A work)."""
-        asset, world, summary = prepared
+        if len(prepared) == 4:
+            asset, world, summary, prepared_physics = prepared
+        else:
+            asset, world, summary = prepared
+            prepared_physics = None
+        if prepared_physics is not None:
+            self.physics, self.phys = prepared_physics
+            self.components["PhysicsSolver"] = self.physics
+        else:
+            self.phys = self.physics.initial_state(world)
         self.asset = asset
         self.world_asset = world
-        self.phys = self.physics.initial_state(world)
         self.body_history.clear()
         self.last_event_summary = []
         try:
@@ -326,13 +340,15 @@ class MockRunner:
     # ------------------------------------------------------------------
     def status_payload(self) -> dict[str, Any]:
         """JSON status for a UI: framing, material, physics, timing."""
+        fallbacks = list(self.components.get("_fallbacks", []))
         status = self.last_status
         if status is None:
-            return {"ready": False}
+            return {"ready": False, "fallbacks": fallbacks}
         return {
             "ready": True,
             "frame_id": getattr(self, "frame_id", 0),
             "active_backends": active_backends(self.components),
+            "fallbacks": fallbacks,
             "asset": {
                 "id": self.asset.asset_id,
                 "version": self.asset.version,
@@ -720,6 +736,7 @@ class MockRunner:
             "frames": len(self.display_times),
             "elapsed_s": elapsed,
             "active_backends": active_backends(self.components),
+            "fallbacks": list(self.components.get("_fallbacks", [])),
             "asset": {
                 "asset_id": self.asset.asset_id,
                 "version": self.asset.version,

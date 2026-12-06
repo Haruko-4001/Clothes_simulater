@@ -1,4 +1,8 @@
-"""LiveSession threading and async-swap tests (no real pipeline A or GPU)."""
+"""LiveSession threading and async-swap tests.
+
+Threading cases use FakeRunner (no pipeline A); one integration case drives the
+real MockRunner prepare/apply split with the sample garment.
+"""
 from __future__ import annotations
 
 import threading
@@ -148,3 +152,32 @@ def test_swap_failure_records_error_and_clears_busy():
         session.swap(np.zeros((4, 4, 3), dtype=np.uint8))
     assert session.swapping is False
     assert "swap:" in (session.last_error or "")
+
+
+def test_mock_runner_prepare_is_pure_and_apply_installs_new_state(
+    mock_cfg, garment_image, tmp_path
+):
+    from app.main import MockRunner
+
+    runner = MockRunner(
+        mock_cfg,
+        garment_image=garment_image,
+        log_path=tmp_path / "run.jsonl",
+        headless=True,
+        enable_keyframes=False,
+        enable_calibration=False,
+    )
+    runner.step()
+    old_asset = runner.asset
+    prepared = runner.prepare_garment(garment_image)
+    # prepare_garment must not touch the running asset.
+    assert runner.asset is old_asset
+    assert 3 <= len(prepared) <= 4
+
+    summary = runner.apply_garment(prepared)
+    assert runner.asset is not old_asset
+    assert summary["asset_id"] == runner.asset.asset_id
+    assert runner.components["PhysicsSolver"] is runner.physics
+    if len(prepared) == 4 and prepared[3] is not None:
+        # A backend with lock-free preparation installed its prebuilt solver.
+        assert runner.physics is prepared[3][0]

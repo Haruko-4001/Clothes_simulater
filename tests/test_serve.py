@@ -24,13 +24,18 @@ class FakeSession:
                 "asset.geometry": "pattern",
                 "keyframe.backend": "stub",
                 "calibration.grad_backend": "fd",
+                "serve.max_streams": 2,
             }
         )
         self.jpeg = jpeg
         self.swapped: list[np.ndarray] = []
+        self.period = 1.0 / 30.0
 
     def status(self) -> dict:
         return {"ready": True, "frame_id": 7, "serve": {"swapping": False}}
+
+    def frame_id(self) -> int:
+        return 7
 
     def latest_jpeg(self) -> bytes | None:
         return self.jpeg
@@ -46,6 +51,9 @@ class FakeSession:
 
     def active_backends(self) -> dict[str, str]:
         return {"physics": "FakePhysics", "geometry": "FakeGeometry"}
+
+    def fallbacks(self) -> list[dict[str, str]]:
+        return [{"component": "Warp", "error": "ImportError: no warp"}]
 
 
 def _png(width: int = 64, height: int = 64) -> bytes:
@@ -92,6 +100,15 @@ def test_status_is_the_session_payload(client_and_session):
     payload = client.get("/api/status").get_json()
     assert payload["ready"] is True
     assert payload["frame_id"] == 7
+
+
+def test_doctor_reports_active_backends_and_fallback_reasons(client_and_session):
+    client, _ = client_and_session
+    payload = client.get("/api/doctor").get_json()
+    assert payload["selected"]["active"]["physics"] == "FakePhysics"
+    assert payload["selected"]["fallbacks"] == [
+        {"component": "Warp", "error": "ImportError: no warp"}
+    ]
 
 
 def test_frame_jpeg_and_503_before_the_first_frame():
@@ -182,3 +199,37 @@ def test_parse_args_matches_main_defaults_and_accepts_backend_flags():
     assert args.grad_backend == "warp"
     assert args.self_collision is True
     assert args.allow_remote is True
+
+
+def test_stream_concurrency_cap_releases_slots_on_disconnect():
+    session = FakeSession()
+    client = _client(session)
+    first = client.get("/stream", buffered=False)
+    second = client.get("/stream", buffered=False)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert client.get("/stream", buffered=False).status_code == 503
+
+    # Start both generators, then close them: the WSGI iterator's close runs
+    # gen().finally and returns both slots to the semaphore.
+    next(iter(first.response))
+    next(iter(second.response))
+    first.close()
+    second.close()
+    assert client.get("/stream", buffered=False).status_code == 200
+
+
+def test_loopback_detection_accepts_loopback_and_rejects_lan_binds():
+    assert serve._is_loopback("127.0.0.1")
+    assert serve._is_loopback("::1")
+    assert serve._is_loopback("localhost")
+    assert not serve._is_loopback("0.0.0.0")
+    assert not serve._is_loopback("192.168.1.10")
+
+
+def test_default_config_declares_serve_limits():
+    from tryon.config import load_config
+
+    cfg = load_config("mock", "rtx4090")
+    assert int(cfg.get("serve.max_streams")) >= 1
+    assert str(cfg.get("serve.log_path")).endswith("serve.jsonl")

@@ -829,6 +829,25 @@ def test_newton_vbd_seams_survive_and_stay_finite_for_30_steps(mock_cfg):
     assert state.step == 30
 
 
+def test_newton_prepare_for_asset_builds_an_isolated_solver(mock_cfg):
+    """Swap preparation must not mutate the currently stepping Newton solver."""
+    from tryon.factory import build
+    from tryon.physics.newton_solver import NewtonVBDSolver, _NEWTON_AVAILABLE
+
+    if not _NEWTON_AVAILABLE:
+        pytest.skip("newton is not installed")
+    cfg = _pattern_cfg(mock_cfg)
+    components = build(cfg)
+    asset = components["AssetBuilder"].build(_mask_tee(), timeout_s=120.0)
+    active = NewtonVBDSolver(cfg)
+    assert active.model is None
+    prepared_solver, prepared_state = active.prepare_for_asset(asset)
+    assert prepared_solver is not active
+    assert active.model is None
+    assert prepared_solver.model is not None
+    assert prepared_state.step == 0
+
+
 def test_factory_routes_newton_when_installed(mock_cfg):
     from tryon.factory import build
     from tryon.physics.newton_solver import NewtonVBDSolver, _NEWTON_AVAILABLE
@@ -838,6 +857,40 @@ def test_factory_routes_newton_when_installed(mock_cfg):
     cfg = _engine_cfg(mock_cfg, **{"physics.solver": "newton_vbd", "mode": "mock"})
     components = build(cfg)
     assert isinstance(components["PhysicsSolver"], NewtonVBDSolver)
+
+
+def test_factory_records_fallback_reason(mock_cfg, monkeypatch):
+    """A stubbed backend must expose why it failed, not just be silently swapped."""
+    import tryon.factory as factory
+
+    class BrokenWarp:
+        def __init__(self, cfg):
+            raise RuntimeError("no CUDA device")
+
+    monkeypatch.setattr(factory, "WarpSolver", BrokenWarp)
+    cfg = _engine_cfg(mock_cfg, **{"physics.solver": "warp", "mode": "mock"})
+    components = factory.build(cfg)
+    assert isinstance(components["PhysicsSolver"], PhysicsSolver)
+    assert components["_fallbacks"] == [
+        {"component": "PhysicsSolver", "error": "RuntimeError: no CUDA device"}
+    ]
+
+
+def test_active_backends_reports_every_swappable_component(mock_cfg):
+    from tryon.factory import active_backends, build
+
+    active = active_backends(build(mock_cfg))
+    assert {
+        "physics",
+        "render",
+        "geometry",
+        "body",
+        "hand",
+        "segmenter",
+        "camera",
+        "display",
+        "keyframe",
+    } <= set(active)
 
 
 # ---------------------------------------------------------------------------

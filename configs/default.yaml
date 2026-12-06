@@ -2,6 +2,9 @@
 mode: mock                        # mock|real|hybrid
 hardware: rtx4090
 camera: {width: 1920, height: 1080, target_fps: 30}
+serve:                           # local development preview
+  max_streams: 2
+  log_path: var/logs/serve.jsonl
 math:                            # §2 / 附录 B
   gravity: [0.0, -9.81, 0.0]
   dt: 0.033333                   # 1/30 s

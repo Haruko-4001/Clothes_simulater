@@ -38,6 +38,9 @@ from .render.gaussian import GaussianSplatRenderer
 from .render.mesh_render import PILMeshRenderer
 
 
+_FALLBACKS: list[dict[str, str]] = []
+
+
 def _try(primary, stub, label: str, *args, **kwargs):
     """Instantiate an optional backend, falling back to the stub on failure.
 
@@ -47,15 +50,22 @@ def _try(primary, stub, label: str, *args, **kwargs):
     credential. Catching only ImportError/NotImplementedError turned those
     into hard crashes mid-initialisation (SPEC §8 wants E_ADAPTER_FALLBACK).
     Any exception during construction is therefore treated as "backend
-    unavailable", logged with its type, and the stub is used instead.
+    unavailable", logged with its type, recorded for status reporting, and
+    the stub is used instead.
     """
     try:
         return primary(*args, **kwargs)
     except NotImplementedError as exc:
-        log_event("E_ADAPTER_FALLBACK", f"{label}: {type(exc).__name__}: {exc}")
+        _record_fallback(label, exc)
     except Exception as exc:  # noqa: BLE001 - adapter boundary, by design
-        log_event("E_ADAPTER_FALLBACK", f"{label}: {type(exc).__name__}: {exc}")
+        _record_fallback(label, exc)
     return stub(*args, **kwargs)
+
+
+def _record_fallback(label: str, exc: BaseException) -> None:
+    detail = f"{type(exc).__name__}: {exc}"
+    log_event("E_ADAPTER_FALLBACK", f"{label}: {detail}")
+    _FALLBACKS.append({"component": label, "error": detail})
 
 
 _BACKEND_COMPONENTS = {
@@ -63,6 +73,10 @@ _BACKEND_COMPONENTS = {
     "render": "Renderer",
     "geometry": "GeometryEstimator",
     "body": "BodyTracker",
+    "hand": "HandTracker",
+    "segmenter": "Segmenter",
+    "camera": "Camera",
+    "display": "Display",
     "keyframe": "KeyframeTryOn",
 }
 
@@ -77,6 +91,7 @@ def active_backends(components: dict[str, Any]) -> dict[str, str]:
 
 
 def build(cfg: Config) -> dict[str, Any]:
+    _FALLBACKS.clear()
     mode = str(cfg.get("mode", "mock"))
     gate = LicenseGate(cfg)
     gate.assert_startup_allowed(cfg)
@@ -134,6 +149,12 @@ def build(cfg: Config) -> dict[str, Any]:
             "E_ADAPTER_FALLBACK",
             "camera is real but BodyTracker is a stub: install the perception "
             "extra (Python 3.10-3.12) for meaningful framing/physics",
+        )
+        _FALLBACKS.append(
+            {
+                "component": "BodyTracker",
+                "error": "camera is real but BodyTracker is a stub",
+            }
         )
 
     # Physics ------------------------------------------------------------
@@ -203,6 +224,7 @@ def build(cfg: Config) -> dict[str, Any]:
         "CalibrationGate": calib_gate,
         "LicenseGate": gate,
         "AssetRegistry": registry,
+        "_fallbacks": [dict(item) for item in _FALLBACKS],
     }
 
 

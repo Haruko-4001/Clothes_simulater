@@ -13,6 +13,7 @@ SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from tryon import SPEC_VERSION  # noqa: E402
 from tryon.config import load_config  # noqa: E402
 from tryon.eval.report import build_report  # noqa: E402
 from tryon.factory import build  # noqa: E402
@@ -204,7 +205,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
 
     payload = {
-        "spec_version": __import__("tryon").SPEC_VERSION,
+        "spec_version": SPEC_VERSION,
         "host": {
             "python": platform.python_version(),
             "platform": platform.platform(),

@@ -16,9 +16,9 @@ make serve          # 或 python -m app.serve --physics-solver warp --render-bac
 
 - 实时 MJPEG 流（`/stream`）+ 状态面板（`/api/status`）
 - 拖入衣服图片即换装（`/api/garment`：管线 A 在模拟线程外重建，安装时短暂加锁，视频流不冻结）
-- 能力自检（`/api/doctor` 与 `python -m app.cli doctor`）会逐项告诉你哪些后端在本机真的可用、哪些会回退 Stub
+- 能力自检（`/api/doctor` 与 `python -m app.cli doctor`）会逐项告诉你哪些后端在本机真的可用、哪些会回退 Stub，以及回退原因（`fallbacks`）
 
-> **边界**：`app/serve.py` 是**本机开发预览**，默认只绑定 `127.0.0.1`，没有鉴权、TLS、限流或连接数上限。绑定非 loopback 地址时必须显式传 `--allow-remote`，且应放在生产 WSGI（如 gunicorn/waitress）+ 反向代理之后，在代理层做 TLS 与访问控制；`/stream` 默认最多 2 路并发。
+> **边界**：`app/serve.py` 是**本机开发预览**，默认只绑定 `127.0.0.1`，没有鉴权、TLS 或限流；`/stream` 默认最多 2 路并发（`serve.max_streams`）。绑定非 loopback 地址时必须显式传 `--allow-remote`，且应放在生产 WSGI（如 gunicorn/waitress）+ 反向代理之后，在代理层做 TLS 与访问控制。
 
 ## 三条命令
 

@@ -7,10 +7,11 @@ serves the running 30 fps loop as an MJPEG stream, exposes machine-readable
 status, and lets a user try another garment without restarting.
 
 Security boundary: this is a **local development preview**, not a production
-server. It binds ``127.0.0.1`` by default and provides no authentication, TLS,
-rate limiting or connection caps. Exposing it beyond localhost requires a
-production WSGI server plus a reverse proxy that terminates TLS and enforces
-access control.
+server. It binds ``127.0.0.1`` by default and provides no authentication, TLS
+or rate limiting; the MJPEG stream has a configurable concurrency cap
+(``serve.max_streams``). Exposing it beyond localhost requires a production
+WSGI server plus a reverse proxy that terminates TLS and enforces access
+control.
 
 Why a web shell first: it needs no app-store review, runs on the same machine
 that owns the GPU, and can be embedded in a merchant's product page as an
@@ -32,10 +33,12 @@ from __future__ import annotations
 
 import argparse
 import io
+import ipaddress
 import json
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -232,6 +235,8 @@ class LiveSession:
     def stop(self) -> None:
         self._stop.set()
         self._thread.join(timeout=2.0)
+        if self._thread.is_alive():
+            log_event("E_SERVE_STOP", "producer thread did not stop within 2s")
 
     def _record_error(self, where: str, exc: BaseException) -> None:
         self.last_error = f"{where}: {type(exc).__name__}: {exc}"
@@ -250,6 +255,9 @@ class LiveSession:
                 self._record_error("loop", exc)
                 log_event("E_SERVE_LOOP", f"{type(exc).__name__}: {exc}")
                 time.sleep(0.05)
+                # Do not count the failed iteration against the schedule.
+                next_t = time.perf_counter()
+                continue
             next_t += self.period
             sleep = next_t - time.perf_counter()
             if sleep > 0:
@@ -297,6 +305,11 @@ class LiveSession:
 
         return active_backends(getattr(self.runner, "components", {}))
 
+    def fallbacks(self) -> list[dict[str, str]]:
+        """Backends that failed to construct, with the reason they were stubbed."""
+        components = getattr(self.runner, "components", {})
+        return [dict(item) for item in components.get("_fallbacks", [])]
+
     def swap(self, image: np.ndarray) -> dict[str, Any]:
         """Rebuild pipeline A off the physics thread, then install under lock.
 
@@ -314,9 +327,15 @@ class LiveSession:
                 if prepare is not None and apply is not None:
                     prepared = prepare(image)
                     with self._lock:
-                        return apply(prepared)
-                with self._lock:
-                    return self.runner.swap_garment(image)
+                        result = apply(prepared)
+                else:
+                    with self._lock:
+                        result = self.runner.swap_garment(image)
+                # Force the next reader to encode the new garment.
+                with self._jpeg_lock:
+                    self._jpeg = None
+                    self._jpeg_id = -1
+                return result
             except Exception as exc:
                 self._record_error("swap", exc)
                 raise
@@ -349,7 +368,7 @@ def create_app(session: LiveSession):
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
-    max_streams = max(1, int(session.cfg.get("serve.max_streams", 2) or 2))
+    max_streams = max(1, int(session.cfg.get("serve.max_streams")))
     stream_slots = threading.BoundedSemaphore(max_streams)
 
     @app.get("/")
@@ -405,9 +424,27 @@ def create_app(session: LiveSession):
                             last_frame = frame_id
                     time.sleep(period)
             finally:
+                release_slot()
+
+        released = False
+
+        def release_slot():
+            nonlocal released
+            if not released:
+                released = True
                 stream_slots.release()
 
-        return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
+        try:
+            response = Response(
+                gen(), mimetype="multipart/x-mixed-replace; boundary=frame"
+            )
+        except Exception:
+            release_slot()
+            raise
+        # If the client disconnects before the generator is first iterated,
+        # Werkzeug may never call gen()/its finally; finalize the Response too.
+        weakref.finalize(response, release_slot)
+        return response
 
     @app.post("/api/garment")
     def api_garment():
@@ -478,6 +515,7 @@ def create_app(session: LiveSession):
             "grad": session.cfg.get("calibration.grad_backend"),
         }
         payload["selected"]["active"] = session.active_backends()
+        payload["selected"]["fallbacks"] = session.fallbacks()
         return jsonify(payload)
 
     @app.get("/assets/samples/<path:name>")
@@ -520,6 +558,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from app.main import load_garment_image
@@ -543,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mesh_resolution:
         cfg.set("asset.mesh_resolution", [int(args.mesh_resolution[0]), int(args.mesh_resolution[1])])
 
-    if args.host not in {"127.0.0.1", "localhost", "::1"}:
+    if not _is_loopback(args.host):
         if not args.allow_remote:
             print(
                 "[serve] refusing to bind "

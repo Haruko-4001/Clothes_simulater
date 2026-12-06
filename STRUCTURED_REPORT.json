@@ -1,7 +1,7 @@
 {
   "spec_version": "v2.0",
   "mode": "mock",
-  "generated_at": "2026-11-30T15:55:55.113972+00:00",
+  "generated_at": "2026-12-06T05:50:27.577471+00:00",
   "authority": "SPEC.md §0 AGENT_INSTRUCTIONS / Appendix F; CLAUDE.md points here",
   "files": [
     {
@@ -1222,7 +1222,7 @@
       "accept_cmd": "make test && make eval-report",
       "equivalent_cmd": "No GNU make on this host: `make X` executed as `python scripts/make.py X`; mock-run forwards --log to a path outside the repo to protect the tracked sample log",
       "result": "PASS",
-      "tests_passed": 116
+      "tests_passed": 124
     }
   ],
   "not_implemented": [
@@ -1267,7 +1267,7 @@
   "deviations": [
     {
       "spec_ref": "§16 / §19 / Appendix E",
-      "description": "SPEC mandates 12 test files; the tree has 15. The 12 §16 files are unchanged; test_json_safety.py, test_make_runner.py and test_engine_adapters.py are additional regression files (strict-JSON fix, Windows-runner fix, P0-P4 engine adapters). The SPEC count was not edited."
+      "description": "SPEC mandates 12 test files; the tree has 17. The 12 §16 files are unchanged; test_json_safety.py, test_make_runner.py, test_engine_adapters.py, test_serve.py and test_live_session.py are additional regression files (strict-JSON fix, Windows-runner fix, P0-P4 engine adapters, Flask HTTP surface, LiveSession threading/async garment swap). The SPEC count was not edited."
     },
     {
       "spec_ref": "§12 config template",
@@ -1314,7 +1314,7 @@
     {
       "item": "make test all green (12 SPEC files)",
       "status": "PASS",
-      "note": "12 SPEC files + 5 regression files; 116 tests, 0 skip on the build host (warp/cv2/newton/flask installed, mediapipe absent)"
+      "note": "12 SPEC files + 5 regression files; 124 tests, 0 skip on the build host (warp/cv2/newton/flask installed, mediapipe absent)"
     },
     {
       "item": "README has three commands, non-promises, empty measured table",
