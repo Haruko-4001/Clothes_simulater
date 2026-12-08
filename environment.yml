@@ -4,6 +4,8 @@
 # For P1 MediaPipe tracking:  python -m pip install -e ".[perception]"
 # For the optional Newton VBD backend (Python >=3.11):  make install-newton
 # (mediapipe has no CPython 3.13 wheels; pin python=3.12 if you need it).
+# Serve preview: python -m app.serve (or make serve for the engine profile).
+# CUDA image, private WSGI with Gunicorn, and TLS proxy: docker/DEPLOYMENT.md.
 name: tryon
 channels:
   - conda-forge

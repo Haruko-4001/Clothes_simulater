@@ -61,11 +61,6 @@ class FakeRunner:
         self.asset_version += 1
         return {"asset_id": "fake", "version": self.asset_version}
 
-    def swap_garment(self, image: np.ndarray) -> dict:  # fallback path
-        self.applied += 1
-        self.asset_version += 1
-        return {"asset_id": "fake", "version": self.asset_version}
-
 
 def _session(runner: FakeRunner) -> serve.LiveSession:
     session = serve.LiveSession(

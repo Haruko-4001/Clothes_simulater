@@ -6,12 +6,9 @@ This is the product form described in PRODUCT.md: a browser-first surface that
 serves the running 30 fps loop as an MJPEG stream, exposes machine-readable
 status, and lets a user try another garment without restarting.
 
-Security boundary: this is a **local development preview**, not a production
-server. It binds ``127.0.0.1`` by default and provides no authentication, TLS
-or rate limiting; the MJPEG stream has a configurable concurrency cap
-(``serve.max_streams``). Exposing it beyond localhost requires a production
-WSGI server plus a reverse proxy that terminates TLS and enforces access
-control.
+Security boundary: the default loopback preview allows anonymous access.
+Non-loopback binds require explicit opt-in and HTTP Basic authentication.
+Deploy with TLS and access controls at a reverse proxy (see docker/DEPLOYMENT.md).
 
 Why a web shell first: it needs no app-store review, runs on the same machine
 that owns the GPU, and can be embedded in a merchant's product page as an
@@ -34,13 +31,14 @@ from __future__ import annotations
 import argparse
 import io
 import ipaddress
-import json
+import os
+import secrets
 import sys
 import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -56,140 +54,17 @@ MAX_UPLOAD_BYTES = 12 * 1024 * 1024
 # 24 MP is above any phone/DSLR garment photo used for texture capture.
 MAX_UPLOAD_PIXELS = 24_000_000
 
-INDEX_HTML = """<!doctype html>
-<html lang="zh-CN"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>实时布料试穿 · Live Try-on</title>
-<style>
-  :root{--bg:#0f1216;--panel:#171c22;--line:#242c35;--fg:#e6edf5;--dim:#8b98a8;--accent:#4ea1ff;--ok:#3ddc97;--warn:#ffb454;--bad:#ff6b6b}
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,"Segoe UI",Roboto,"PingFang SC",sans-serif}
-  header{padding:14px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
-  header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.02em}
-  header .tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:2px 9px}
-  main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16px;max-width:1280px;margin:0 auto}
-  @media (max-width:880px){main{grid-template-columns:1fr}}
-  .stage{position:relative;background:#000;border:1px solid var(--line);border-radius:12px;overflow:hidden;aspect-ratio:16/9}
-  .stage img{width:100%;height:100%;object-fit:contain;display:block;background:#000}
-  .badge{position:absolute;top:10px;left:10px;display:flex;gap:6px;flex-wrap:wrap}
-  .chip{font-size:11px;padding:3px 8px;border-radius:6px;background:rgba(10,14,18,.78);border:1px solid var(--line)}
-  .chip.ok{color:var(--ok);border-color:rgba(61,220,151,.35)}
-  .chip.warn{color:var(--warn);border-color:rgba(255,180,84,.35)}
-  .chip.bad{color:var(--bad);border-color:rgba(255,107,107,.35)}
-  aside{display:flex;flex-direction:column;gap:12px}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
-  .card h2{font-size:12px;margin:0 0 10px;color:var(--dim);font-weight:600;letter-spacing:.08em;text-transform:uppercase}
-  .row{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:13px}
-  .row span:first-child{color:var(--dim)}
-  .row span:last-child{font-variant-numeric:tabular-nums;text-align:right}
-  .guide{font-size:12px;color:var(--warn);min-height:18px}
-  .drop{border:1px dashed var(--line);border-radius:10px;padding:16px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s}
-  .drop:hover,.drop.over{border-color:var(--accent);color:var(--accent)}
-  input[type=file]{display:none}
-  .hint{font-size:11px;color:var(--dim);margin-top:8px;line-height:1.45}
-  .spark{height:4px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:6px}
-  .spark>i{display:block;height:100%;background:var(--accent);width:0;transition:width .2s}
-</style></head>
-<body>
-<header>
-  <h1>实时布料试穿</h1>
-  <span class="tag" id="engineTag">engine</span>
-  <span class="tag">SPEC v2.0</span>
-</header>
-<main>
-  <section class="stage">
-    <img id="live" src="/stream" alt="live try-on stream">
-    <div class="badge">
-      <span class="chip" id="chipFraming">framing</span>
-      <span class="chip" id="chipMaterial">material</span>
-      <span class="chip" id="chipFps">fps</span>
-    </div>
-  </section>
-  <aside>
-    <div class="card">
-      <h2>取景 / Framing</h2>
-      <div class="row"><span>verdict</span><span id="vFraming">-</span></div>
-      <div class="row"><span>可见关键点</span><span id="vVis">-</span></div>
-      <div class="guide" id="vGuide"></div>
-    </div>
-    <div class="card">
-      <h2>资产 / Asset</h2>
-      <div class="row"><span>id</span><span id="vAsset">-</span></div>
-      <div class="row"><span>version</span><span id="vVersion">-</span></div>
-      <div class="row"><span>置信度</span><span id="vConf">-</span></div>
-      <div class="row"><span>材质状态</span><span id="vMaterial">-</span></div>
-      <div class="row"><span>附着/穿透</span><span id="vPhys">-</span></div>
-    </div>
-    <div class="card">
-      <h2>换一件衣服</h2>
-      <label class="drop" id="drop">
-        点击或拖入衣服图片
-        <input type="file" id="file" accept="image/*">
-      </label>
-      <div class="spark"><i id="bar"></i></div>
-      <div class="hint" id="swapHint">单张正面平铺图效果最好；背面由先验补全，HUD 会如实标注。</div>
-    </div>
-    <div class="card">
-      <h2>性能 / Timing</h2>
-      <div class="row"><span>display fps</span><span id="vFps">-</span></div>
-      <div class="row"><span>physics Hz</span><span id="vHz">-</span></div>
-      <div class="row"><span>p95 延迟</span><span id="vP95">-</span></div>
-    </div>
-  </aside>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-function cls(el, ok){ el.className = 'chip ' + (ok ? 'ok' : 'warn'); }
-async function tick(){
-  try{
-    const r = await fetch('/api/status'); const s = await r.json();
-    if(!s.ready){ return; }
-    $('vFraming').textContent = s.framing.verdict;
-    $('vVis').textContent = (s.framing.visible_keypoint_ratio*100).toFixed(0) + '%';
-    $('vGuide').textContent = s.framing.guide_text || '';
-    $('chipFraming').textContent = 'framing: ' + s.framing.verdict;
-    cls($('chipFraming'), s.framing.verdict === 'OK');
-    $('chipMaterial').textContent = 'material: ' + s.material_state;
-    cls($('chipMaterial'), s.material_state === 'CALIBRATED');
-    const fps = s.timing.display_fps || 0;
-    $('chipFps').textContent = fps.toFixed(1) + ' fps';
-    cls($('chipFps'), fps >= 24);
-    $('vAsset').textContent = s.asset.id;
-    $('vVersion').textContent = 'v' + s.asset.version;
-    $('vConf').textContent = (s.asset.confidence.overall*100).toFixed(0) + '%';
-    $('vMaterial').textContent = s.material_state;
-    $('vPhys').textContent = s.physics.attached + ' / ' + s.physics.penetration;
-    $('vFps').textContent = fps.toFixed(1);
-    $('vHz').textContent = (s.timing.physics_hz||0).toFixed(1);
-    $('vP95').textContent = (s.timing.capture_to_display_ms_p95||0).toFixed(1) + ' ms';
-  }catch(e){}
-}
-setInterval(tick, 500); tick();
-const drop = $('drop'), file = $('file'), bar = $('bar'), hint = $('swapHint');
-drop.addEventListener('dragover', e=>{e.preventDefault();drop.classList.add('over')});
-drop.addEventListener('dragleave', ()=>drop.classList.remove('over'));
-drop.addEventListener('drop', e=>{e.preventDefault();drop.classList.remove('over');
-  if(e.dataTransfer.files.length) upload(e.dataTransfer.files[0]);});
-file.addEventListener('change', e=>{ if(e.target.files.length) upload(e.target.files[0]); });
-async function upload(f){
-  bar.style.width='15%'; hint.textContent='管线 A 重建资产中…';
-  const fd = new FormData(); fd.append('image', f);
-  try{
-    const r = await fetch('/api/garment', {method:'POST', body:fd});
-    const j = await r.json();
-    bar.style.width='100%';
-    hint.textContent = j.ok
-      ? `已切换：${j.asset.asset_id} · ${j.asset.mesh.n_vertices} 顶点 · G1 ${j.asset.g1_pass?'通过':'未通过'}`
-      : ('失败：' + (j.error||'unknown'));
-  }catch(e){ hint.textContent = '上传失败：' + e; }
-  setTimeout(()=>{bar.style.width='0'}, 1200);
-}
-fetch('/api/config').then(r=>r.json()).then(c=>{
-  $('engineTag').textContent = `${c.physics} · ${c.render} · ${c.geometry}`;
-}).catch(()=>{});
-</script>
-</body></html>
-"""
+class SimulationSession(Protocol):
+    """Runner contract used by the web producer and its readers."""
+
+    frame_id: int
+    display: Any
+    components: dict[str, Any]
+
+    def step(self) -> None: ...
+    def status_payload(self) -> dict[str, Any]: ...
+    def prepare_garment(self, image: np.ndarray) -> Any: ...
+    def apply_garment(self, prepared: Any) -> dict[str, Any]: ...
 
 
 class LiveSession:
@@ -200,7 +75,7 @@ class LiveSession:
         cfg,
         garment_image: np.ndarray,
         target_fps: float = 30.0,
-        runner=None,
+        runner: SimulationSession | None = None,
     ) -> None:
         self.cfg = cfg
         if runner is None:
@@ -270,7 +145,7 @@ class LiveSession:
         # Snapshot under the runner lock, but encode outside it: JPEG encoding
         # is the slowest reader path and used to stall the physics thread.
         with self._lock:
-            frame_id = getattr(self.runner, "frame_id", 0)
+            frame_id = self.runner.frame_id
             image = getattr(self.runner.display, "last_image", None)
         if image is None:
             return None
@@ -297,18 +172,19 @@ class LiveSession:
 
     def frame_id(self) -> int:
         with self._lock:
-            return int(getattr(self.runner, "frame_id", 0))
+            return int(self.runner.frame_id)
 
     def active_backends(self) -> dict[str, str]:
         """Class names actually instantiated (stub fallbacks included)."""
         from tryon.factory import active_backends
 
-        return active_backends(getattr(self.runner, "components", {}))
+        with self._lock:
+            return active_backends(self.runner.components)
 
     def fallbacks(self) -> list[dict[str, str]]:
         """Backends that failed to construct, with the reason they were stubbed."""
-        components = getattr(self.runner, "components", {})
-        return [dict(item) for item in components.get("_fallbacks", [])]
+        with self._lock:
+            return [dict(item) for item in self.runner.components.get("_fallbacks", [])]
 
     def swap(self, image: np.ndarray) -> dict[str, Any]:
         """Rebuild pipeline A off the physics thread, then install under lock.
@@ -322,15 +198,9 @@ class LiveSession:
                 self.swapping = True
                 self.last_error = None
             try:
-                prepare = getattr(self.runner, "prepare_garment", None)
-                apply = getattr(self.runner, "apply_garment", None)
-                if prepare is not None and apply is not None:
-                    prepared = prepare(image)
-                    with self._lock:
-                        result = apply(prepared)
-                else:
-                    with self._lock:
-                        result = self.runner.swap_garment(image)
+                prepared = self.runner.prepare_garment(image)
+                with self._lock:
+                    result = self.runner.apply_garment(prepared)
                 # Force the next reader to encode the new garment.
                 with self._jpeg_lock:
                     self._jpeg = None
@@ -363,17 +233,35 @@ def _encode_jpeg(image: np.ndarray) -> bytes:
     return out.getvalue()
 
 
-def create_app(session: LiveSession):
+def create_app(session: LiveSession, *, host: str = "127.0.0.1", token: str | None = None):
     from flask import Flask, Response, jsonify, request, send_from_directory
 
+    loopback = _is_loopback(host)
+    if not loopback and not token:
+        raise ValueError("non-loopback serving requires a token")
     app = Flask(__name__)
+
+    @app.before_request
+    def authenticate():
+        if not token or request.endpoint == "health":
+            return None
+        auth = request.authorization
+        if (auth and auth.type == "basic" and auth.username == "tryon"
+                and secrets.compare_digest((auth.password or "").encode("utf-8"), token.encode("utf-8"))):
+            return None
+        return Response(status=401, headers={"WWW-Authenticate": 'Basic realm="tryon", charset="UTF-8"'})
+
+    @app.get("/healthz")
+    def health():
+        return Response(status=204)
+
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     max_streams = max(1, int(session.cfg.get("serve.max_streams")))
     stream_slots = threading.BoundedSemaphore(max_streams)
 
     @app.get("/")
     def index():
-        return Response(INDEX_HTML, mimetype="text/html; charset=utf-8")
+        return app.send_static_file("index.html")
 
     @app.get("/api/config")
     def api_config():
@@ -387,7 +275,7 @@ def create_app(session: LiveSession):
                 # Configured values above can fall back to stubs at construction
                 # time; this is what the running session actually uses.
                 "active": session.active_backends(),
-                "dev_only": True,
+                "dev_only": loopback or not token,
             }
         )
 
@@ -489,34 +377,11 @@ def create_app(session: LiveSession):
 
     @app.get("/api/doctor")
     def api_doctor():
-        from app.cli import cmd_doctor
+        from app.cli import doctor_payload
 
-        import contextlib
-
-        buf = io.StringIO()
-        ns = argparse.Namespace(
-            mode=session.cfg.get("mode"),
-            hardware=session.cfg.get("hardware"),
-            config_dir=None,
-        )
-        with contextlib.redirect_stdout(buf):
-            cmd_doctor(ns)
-        try:
-            payload = json.loads(buf.getvalue())
-        except Exception:
-            return jsonify({"raw": buf.getvalue()})
-        # cmd_doctor reloads defaults; report what THIS server is actually using.
-        payload["selected"] = {
-            "mode": session.cfg.get("mode"),
-            "physics": session.cfg.get("physics.solver"),
-            "render": session.cfg.get("render.backend"),
-            "geometry": session.cfg.get("asset.geometry"),
-            "keyframe": session.cfg.get("keyframe.backend"),
-            "grad": session.cfg.get("calibration.grad_backend"),
-        }
-        payload["selected"]["active"] = session.active_backends()
-        payload["selected"]["fallbacks"] = session.fallbacks()
-        return jsonify(payload)
+        return jsonify(doctor_payload(
+            session.cfg, active=session.active_backends(), fallbacks=session.fallbacks()
+        ))
 
     @app.get("/assets/samples/<path:name>")
     def assets(name):
@@ -532,8 +397,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--allow-remote",
         action="store_true",
-        help="allow binding a non-loopback host (unauthenticated development server)",
+        help="allow a non-loopback bind with authentication",
     )
+    p.add_argument("--serve-token", help="HTTP Basic password; prefer TRYON_SERVE_TOKEN in the environment")
     # None (not "mock") so configs/real.yaml and configs/hybrid.yaml are not
     # silently overridden; this mirrors app.main.parse_args.
     p.add_argument("--mode", default=None, choices=["mock", "real", "hybrid"])
@@ -569,6 +435,30 @@ def _is_loopback(host: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    token = args.serve_token if args.serve_token is not None else os.environ.get("TRYON_SERVE_TOKEN")
+    if not _is_loopback(args.host) and (not args.allow_remote or not token):
+        print(
+            "[serve] non-loopback binds require --allow-remote and "
+            "--serve-token or TRYON_SERVE_TOKEN",
+            file=sys.stderr,
+        )
+        return 2
+    if not _is_loopback(args.host):
+        print("[serve] Use a TLS reverse proxy for remote access.", file=sys.stderr)
+
+    app, session = build_app(args, token=token)
+    cfg = session.cfg
+    print(f"[serve] http://{args.host}:{args.port}  ({cfg.get('physics.solver')} · "
+          f"{cfg.get('render.backend')} · {cfg.get('asset.geometry')})")
+    session.start()
+    try:
+        app.run(host=args.host, port=args.port, threaded=True, use_reloader=False)
+    finally:
+        session.stop()
+    return 0
+
+
+def build_app(args: argparse.Namespace, *, token: str | None):
     from app.main import load_garment_image
     from tryon.config import load_config
 
@@ -590,33 +480,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.mesh_resolution:
         cfg.set("asset.mesh_resolution", [int(args.mesh_resolution[0]), int(args.mesh_resolution[1])])
 
-    if not _is_loopback(args.host):
-        if not args.allow_remote:
-            print(
-                "[serve] refusing to bind "
-                f"{args.host}: this is an unauthenticated development server. "
-                "Pass --allow-remote only behind a TLS/authenticating reverse proxy.",
-                file=sys.stderr,
-            )
-            return 2
-        print(
-            "[serve] WARNING: binding to "
-            f"{args.host} exposes an unauthenticated development server. "
-            "Use a production WSGI server and a TLS/authenticating reverse proxy.",
-            file=sys.stderr,
-        )
-
     garment = load_garment_image(args.garment, cfg)
     session = LiveSession(cfg, garment, target_fps=float(args.fps))
-    session.start()
-    app = create_app(session)
-    print(f"[serve] http://{args.host}:{args.port}  ({cfg.get('physics.solver')} · "
-          f"{cfg.get('render.backend')} · {cfg.get('asset.geometry')})")
-    try:
-        app.run(host=args.host, port=args.port, threaded=True, use_reloader=False)
-    finally:
-        session.stop()
-    return 0
+    return create_app(session, host=args.host, token=token), session
+
+
+def create_wsgi_app():
+    """Factory for the single-worker Gunicorn example."""
+    token = os.environ.get("TRYON_SERVE_TOKEN")
+    if not token:
+        raise RuntimeError("WSGI serving requires TRYON_SERVE_TOKEN")
+    args = parse_args([])
+    app, session = build_app(args, token=token)
+    app.extensions["tryon_session"] = session
+    return app
 
 
 if __name__ == "__main__":

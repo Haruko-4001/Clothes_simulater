@@ -90,56 +90,71 @@ def active_backends(components: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _newton_solver(cfg: Config):
+    from .physics.newton_solver import NewtonVBDSolver
+
+    return NewtonVBDSolver(cfg)
+
+
+def _select_backends(cfg: Config, real: bool) -> dict[str, Any]:
+    # Keep optional imports behind their constructors. Each row describes the
+    # config key, default choice, fallback, and eligible primaries.
+    from .asset.pattern import PatternGeometryEstimator
+
+    geometry = {"pattern": PatternGeometryEstimator, "silhouette": SilhouetteGeometryEstimator}
+    physics = {"warp": WarpSolver, "newton_vbd": _newton_solver, "newton": _newton_solver}
+    render = {"opencv": OpenCVMeshRenderer}
+    if real:
+        physics["diffcloth"] = DiffClothSolver
+        render.update({"3dgs": GaussianSplatRenderer, "gaussian": GaussianSplatRenderer})
+    choices = {
+        "Segmenter": (None, None, StubSegmenter, {}, Segmenter if real else None),
+        "GeometryEstimator": (
+            "asset.geometry", "stub", StubGeometryEstimator,
+            {} if real else geometry, GeometryEstimator if real else None,
+        ),
+        "Camera": (None, None, StubCamera, {}, RealCamera if real else None),
+        "HandTracker": (
+            "perception.hand_backend", "mediapipe", StubHandTracker,
+            {"mediapipe": MediaPipeHandTracker} if real else {}, HandTracker if real else None,
+        ),
+        "BodyTracker": (
+            "perception.body_backend", "mediapipe", StubBodyTracker,
+            {"mediapipe": MediaPipeBodyTracker} if real else {}, BodyTracker if real else None,
+        ),
+        "PhysicsSolver": ("physics.solver", "stub_xpbd", PhysicsSolver, physics, None),
+        "Renderer": ("render.backend", "stub", PILMeshRenderer, render, None),
+        "KeyframeTryOn": (
+            "keyframe.backend", "stub", StubKeyframeTryOn,
+            {"fashn": FashnTryOn, "fashn_vton_1_5": FashnTryOn} if real else {}, None,
+        ),
+    }
+    selected = {}
+    for label, (key, default, stub, options, primary) in choices.items():
+        if key is not None:
+            primary = options.get(str(cfg.get(key, default)), primary)
+        selected[label] = _try(primary, stub, label, cfg) if primary else stub(cfg)
+    return selected
+
+
 def build(cfg: Config) -> dict[str, Any]:
     _FALLBACKS.clear()
     mode = str(cfg.get("mode", "mock"))
     gate = LicenseGate(cfg)
     gate.assert_startup_allowed(cfg)
+    selected = _select_backends(cfg, mode in {"real", "hybrid"})
+    segmenter = selected["Segmenter"]
+    geometry = selected["GeometryEstimator"]
 
-    # Pipeline A ---------------------------------------------------------
-    if mode in {"real", "hybrid"}:
-        segmenter = _try(Segmenter, StubSegmenter, "Segmenter", cfg)
-        geometry = _try(GeometryEstimator, StubGeometryEstimator, "GeometryEstimator", cfg)
-    elif str(cfg.get("asset.geometry", "stub")) == "pattern":
-        # Pattern cold start: panels + seams (sleeves, armholes). Pure numpy.
-        from .asset.pattern import PatternGeometryEstimator
-
-        segmenter = StubSegmenter(cfg)
-        geometry = _try(
-            PatternGeometryEstimator, StubGeometryEstimator, "GeometryEstimator", cfg
-        )
-    elif str(cfg.get("asset.geometry", "stub")) == "silhouette":
-        # Pure-numpy image-driven lofting: usable in mock (no weights/network).
-        segmenter = StubSegmenter(cfg)
-        geometry = _try(
-            SilhouetteGeometryEstimator, StubGeometryEstimator, "GeometryEstimator", cfg
-        )
-    else:
-        segmenter = StubSegmenter(cfg)
-        geometry = StubGeometryEstimator(cfg)
     repairer = MeshRepairer(cfg)
     drape = DrapeAligner(cfg)
     prior = MaterialPrior(cfg)
     registry = AssetRegistry(cfg)
     asset_builder = AssetBuilder(cfg, segmenter, geometry, repairer, drape, prior, registry)
 
-    # Perception ---------------------------------------------------------
-    if mode in {"real", "hybrid"}:
-        camera = _try(RealCamera, StubCamera, "Camera", cfg)
-        body_backend = str(cfg.get("perception.body_backend", "mediapipe"))
-        hand_backend = str(cfg.get("perception.hand_backend", "mediapipe"))
-        if hand_backend == "mediapipe":
-            hand_tracker = _try(MediaPipeHandTracker, StubHandTracker, "HandTracker", cfg)
-        else:
-            hand_tracker = _try(HandTracker, StubHandTracker, "HandTracker", cfg)
-        if body_backend == "mediapipe":
-            body_tracker = _try(MediaPipeBodyTracker, StubBodyTracker, "BodyTracker", cfg)
-        else:
-            body_tracker = _try(BodyTracker, StubBodyTracker, "BodyTracker", cfg)
-    else:
-        camera = StubCamera(cfg)
-        body_tracker = StubBodyTracker(cfg)
-        hand_tracker = StubHandTracker(cfg)
+    camera = selected["Camera"]
+    body_tracker = selected["BodyTracker"]
+    hand_tracker = selected["HandTracker"]
     framing = FramingGate(cfg)
     contact = ContactExtractor(cfg)
     # A real webcam paired with synthetic trackers is a silent mismatch: the
@@ -157,40 +172,7 @@ def build(cfg: Config) -> dict[str, Any]:
             }
         )
 
-    # Physics ------------------------------------------------------------
-    physics_backend = str(cfg.get("physics.solver", "stub_xpbd"))
-    if physics_backend == "warp":
-        # Warp runs on CUDA *or* CPU with no weights and no network, so it is
-        # selectable in every mode (mock included).
-        physics = _try(WarpSolver, PhysicsSolver, "PhysicsSolver", cfg)
-    elif physics_backend in {"newton_vbd", "newton"}:
-        # Optional experimental VBD backend; building the Newton model happens
-        # on first initial_state(), so construction is cheap and fallback safe.
-        from .physics.newton_solver import NewtonVBDSolver
-
-        physics = _try(NewtonVBDSolver, PhysicsSolver, "PhysicsSolver", cfg)
-    elif mode in {"real", "hybrid"} and physics_backend == "diffcloth":
-        physics = _try(DiffClothSolver, PhysicsSolver, "PhysicsSolver", cfg)
-    else:
-        physics = PhysicsSolver(cfg)
-
-    # Rendering ----------------------------------------------------------
-    backend = str(cfg.get("render.backend", "stub"))
-    if backend == "opencv":
-        # Local rasterisation speed-up; no weights/network ⇒ any mode.
-        renderer = _try(OpenCVMeshRenderer, PILMeshRenderer, "Renderer", cfg)
-    elif mode in {"real", "hybrid"} and backend in {"3dgs", "gaussian"}:
-        renderer = _try(GaussianSplatRenderer, PILMeshRenderer, "Renderer", cfg)
-    else:
-        renderer = PILMeshRenderer(cfg)
-
-    # Keyframe -----------------------------------------------------------
     trigger = KeyframeTrigger(cfg)
-    kf_backend = str(cfg.get("keyframe.backend", "stub"))
-    if mode in {"real", "hybrid"} and kf_backend in {"fashn_vton_1_5", "fashn"}:
-        tryon = _try(FashnTryOn, StubKeyframeTryOn, "KeyframeTryOn", cfg)
-    else:
-        tryon = StubKeyframeTryOn(cfg)
     compositor = Compositor(cfg)
     hud = HUD(cfg)
     display = WindowDisplay(cfg) if mode == "real" else HeadlessDisplay(cfg)
@@ -212,10 +194,10 @@ def build(cfg: Config) -> dict[str, Any]:
         "FramingGate": framing,
         "HandTracker": hand_tracker,
         "ContactExtractor": contact,
-        "PhysicsSolver": physics,
-        "Renderer": renderer,
+        "PhysicsSolver": selected["PhysicsSolver"],
+        "Renderer": selected["Renderer"],
         "KeyframeTrigger": trigger,
-        "KeyframeTryOn": tryon,
+        "KeyframeTryOn": selected["KeyframeTryOn"],
         "Compositor": compositor,
         "HUD": hud,
         "Display": display,

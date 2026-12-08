@@ -40,7 +40,7 @@
 
 ### 决策
 
-1. **主形态：Web 应用（SaaS）+ 可嵌入 Widget。**
+1. **主形态：Web 应用（SaaS）+ 可嵌入 Widget。** 当前交付是共享单会话的私有预览。对外嵌入需要另行交付用户身份和租户隔离。 [部署说明](docker/DEPLOYMENT.md)
    - 理由：所有重计算都在服务端（Python + Warp），浏览器只做视频流与状态展示；一套代码即可覆盖 PC / 手机浏览器 / 商户详情页嵌入。
    - 已落地：`python -m app.serve` 提供 MJPEG 实时流 + 状态 API + 换衣上传，见 `app/serve.py`。
 2. **分发形态：微信小程序只做「体验/分享」薄壳**，用 `<web-view>` 指向 Web 版，不重复实现渲染。
@@ -124,6 +124,44 @@ python -m app.cli doctor
 
 ### 6.1 外部引擎评估（技术雷达，2026-11）
 
+下表性能数字均为**截至 2026-11-24 的本机快照，本轮未重跑**（RTX 5060 Laptop 8GB）。Warp 步进与端到端 A/B 口径见 [README](README.md#local-benchmark-snapshot)。复现命令如下。
+
+```sh
+python scripts/bench_engines.py --out var/eval/bench.json
+python scripts/bench_e2e.py --frames 300 --repeats 3
+```
+
+<a id="newton-reproduction"></a>
+
+Newton 历史记录使用版型网格、每面板塌缩、2 次迭代、DAT 软接触、预热后计 20 步。以下命令直接测量同类网格的求解器步进，输出平均毫秒数与末步穿透计数。历史脚本和原始运行日志不可查，无法核对当时的预热细节。
+
+```bash
+PYTHONPATH=src python - <<'PY'
+from statistics import mean
+from app.main import load_garment_image
+from tryon.config import load_config
+from tryon.factory import build
+from tryon.physics.newton_solver import NewtonVBDSolver
+
+for resolution in ([12, 9], [28, 20]):
+    cfg = load_config("mock")
+    cfg.set("asset.geometry", "pattern")
+    cfg.set("asset.mesh_resolution", resolution)
+    cfg.set("physics.solver", "newton_vbd")
+    components = build(cfg)
+    solver = components["PhysicsSolver"]
+    assert isinstance(solver, NewtonVBDSolver), components["_fallbacks"]
+    image = load_garment_image("assets/samples/garment.png", cfg)
+    asset = components["AssetBuilder"].build(image, timeout_s=120.0)
+    state = solver.initial_state(asset)
+    samples = []
+    for _ in range(40):  # 20 步预热，20 步计时
+        state = solver.step(state, asset, [], float(cfg.require("physics.dt")))
+        samples.append(solver.last_step_ms)
+    print(resolution, asset.rest_mesh.n_vertices, mean(samples[20:]), solver.last_penetration_count)
+PY
+```
+
 | 方案 | 结论 | 用途 / 条件 |
 |---|---|---|
 | Warp XPBD（当前） | **采用** | 实时主链路；5936 顶点 5.27 ms/步，测试穿透 0 |
@@ -145,7 +183,7 @@ python -m app.cli doctor
 | 桌面专业版 | 买断 + 年维护 | 版师个人 |
 | 私有化部署 | 项目制 | 大型服装集团 |
 
-成本结构（决定定价下限）：GPU 推理不是主要成本，**资产冷启动**（几何重建/材料先验）才是；实时物理在本机 8GB 显卡上已能跑 190 步/s，单卡可承载多路。
+成本结构（决定定价下限）：GPU 推理不是主要成本，**资产冷启动**（几何重建/材料先验）才是；Warp 在 5936 顶点时记录了 190 步/s（截至 2026-11-24 的本机快照，本轮未重跑，复现命令见 §6.1）。单卡多会话容量待独立压测。
 
 ---
 

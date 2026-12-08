@@ -1,7 +1,7 @@
 {
   "spec_version": "v2.0",
   "mode": "mock",
-  "generated_at": "2026-12-06T05:50:27.577471+00:00",
+  "generated_at": "2026-12-08T11:28:31+00:00",
   "authority": "SPEC.md §0 AGENT_INSTRUCTIONS / Appendix F; CLAUDE.md points here",
   "files": [
     {
@@ -1222,7 +1222,7 @@
       "accept_cmd": "make test && make eval-report",
       "equivalent_cmd": "No GNU make on this host: `make X` executed as `python scripts/make.py X`; mock-run forwards --log to a path outside the repo to protect the tracked sample log",
       "result": "PASS",
-      "tests_passed": 124
+      "tests_passed": 131
     }
   ],
   "not_implemented": [
@@ -1242,7 +1242,7 @@
     {
       "id": "A1",
       "spec_ref": "§2.1 / §1.3",
-      "observation": "§2.1 constrains display_fps>=30 and physics_hz=60. The default mock configuration (numpy XPBD + PIL rasteriser + 1080p synthetic camera) reports lower framework counters; with the optional engine backends the same 300-frame loop reaches 25.5 fps / p95 44.5 ms. Both sets are local-host numbers, archived under local_benchmarks; per-step numbers are reproduced by scripts/bench_engines.py and the 300-frame loop by scripts/bench_e2e.py. The §17.10 target-hardware table remains entirely TODO.",
+      "observation": "§2.1 constrains display_fps>=30 and physics_hz=60. The default mock configuration (numpy XPBD + PIL rasteriser + 1080p synthetic camera) reports lower framework counters; with the optional engine backends the same 300-frame loop reaches 25.5 fps / p95 44.5 ms. Both sets are local-host snapshots as of 2026-11-24 and were not rerun for this change. Values appear under local_benchmarks; per-step numbers are reproduced by scripts/bench_engines.py and the 300-frame loop by scripts/bench_e2e.py. The §17.10 target-hardware table remains entirely TODO.",
       "question": "Does §2.1's fps constraint apply to mock framework counters, or only to target-hardware measurements?",
       "ruling": "§2.1 constrains the shipped product on target hardware. Mock framework counters and local-host benchmarks are engineering evidence only: they are never written into the §17.10 table, never reported as a product guarantee, and §1.3's five fps meters stay independent. Consequence: (a) no mock-derived number may be presented as meeting or missing §2.1; (b) the ≤100 ms p95 bound is still checked against the mock loop because it is a latency budget that the loop can genuinely violate, and it now passes with 55% headroom.",
       "decided_by": "project owner delegation (2026-11-24)"
@@ -1266,8 +1266,12 @@
   ],
   "deviations": [
     {
+      "spec_ref": "§0.2 / §12",
+      "description": "The unused perception.smplx_model_path key and doctor field were removed. SMPL-X fitting remains unimplemented. Both newton extra dependencies require Python 3.11 or later."
+    },
+    {
       "spec_ref": "§16 / §19 / Appendix E",
-      "description": "SPEC mandates 12 test files; the tree has 17. The 12 §16 files are unchanged; test_json_safety.py, test_make_runner.py, test_engine_adapters.py, test_serve.py and test_live_session.py are additional regression files (strict-JSON fix, Windows-runner fix, P0-P4 engine adapters, Flask HTTP surface, LiveSession threading/async garment swap). The SPEC count was not edited."
+      "description": "SPEC mandates 12 test files; the tree has 17. The 12 §16 files are unchanged; test_json_safety.py, test_make_runner.py, test_engine_adapters.py, test_serve.py and test_live_session.py are additional regression files (strict-JSON fix, Windows-runner fix, P0-P4 engine adapters, Flask HTTP surface and authentication/doctor regressions, LiveSession threading/async garment swap; FASHN deadline coverage is in the existing engine regression file). The SPEC count was not edited."
     },
     {
       "spec_ref": "§12 config template",
@@ -1279,7 +1283,7 @@
     },
     {
       "spec_ref": "§4 directory structure",
-      "description": "Extra files not listed in §4: .gitignore, .gitattributes, STRUCTURED_REPORT.json, PRODUCT.md, scripts/make.py, scripts/bench_engines.py, make.cmd, the extra regression tests, configs/local.example.yaml, var/logs/run.jsonl, assets/samples/garment.png, the P0-P4 engine modules physics/warp_solver.py, render/cv2_render.py, calibration/warp_grad.py, the texturing modules asset/uv.py and render/texture.py, and the web shell app/serve.py. All are documentation/build/data/engine/product artefacts required for a working delivery; no §4 file is missing."
+      "description": "Extra files not listed in §4: .gitignore, .gitattributes, STRUCTURED_REPORT.json, PRODUCT.md, scripts/make.py, scripts/bench_engines.py, make.cmd, the extra regression tests, configs/local.example.yaml, var/logs/run.jsonl, assets/samples/garment.png, the P0-P4 engine modules physics/warp_solver.py, render/cv2_render.py, calibration/warp_grad.py, the texturing modules asset/uv.py and render/texture.py, the web shell app/serve.py and app/static/index.html, and the deployment examples under docker/. All are documentation/build/data/engine/product artefacts required for a working delivery; no §4 file is missing."
     },
     {
       "spec_ref": "§12 config template",
@@ -1287,7 +1291,7 @@
     },
     {
       "spec_ref": "§17.10 / §7",
-      "description": "Two number tables now coexist and MUST NOT be conflated. (1) The §17.10 target-hardware measured table in README stays entirely TODO. (2) A separate '本机实测基准' section reports local-host engine numbers (RTX 5060 Laptop 8 GB, warp-lang 1.19, CUDA 13.4) produced by scripts/bench_engines.py and archived under var/eval/bench.json; those are engineering evidence about the optional backends, not a claim about the target hardware. measured_numbers stays empty because it is reserved for the §17.10 table."
+      "description": "Two number tables now coexist and MUST NOT be conflated. (1) The §17.10 target-hardware measured table in README stays entirely TODO. (2) A separate '本机实测基准' section reports local-host engine numbers (RTX 5060 Laptop 8 GB, warp-lang 1.19, CUDA 13.4) from the 2026-11-24 snapshot, not rerun for this change. Regenerate the git-ignored output with scripts/bench_engines.py; those are engineering evidence about the optional backends, not a claim about the target hardware. measured_numbers stays empty because it is reserved for the §17.10 table."
     },
     {
       "spec_ref": "§0.1.3 mock guarantee",
@@ -1302,7 +1306,7 @@
     "Self-collision is vertex-level hash-grid repulsion behind physics.self_collision (default false); point-triangle collision and cloth self-contact resolution remain unimplemented.",
     "Warp physics measures 5.27 ms/step at the 5936-vertex budget point: 3.2x inside the 60 Hz requirement but ~5% above the SPEC §8 '<=5 ms @ N=6000' figure. numpy is 66 ms/step at the same size.",
     "MediaPipe trackers use the legacy Solutions API (mp.solutions.*) whose lifetime is not guaranteed across major versions; a future removal surfaces as E_ADAPTER_FALLBACK rather than a crash, but the real path would degrade to Stub.",
-    "app/serve.py is a local development preview: Flask's built-in server, bound to 127.0.0.1, with no auth/TLS/rate limits. Non-loopback binds now require --allow-remote, /stream is capped (default 2), uploads are gated by decoded Pillow format + 24 MP, and garment rebuilds run prepare-off-thread/apply-under-lock; production still needs a WSGI server plus an authenticating reverse proxy.",
+    "Loopback preview allows anonymous uploads and discloses host diagnostics. Non-loopback binds require explicit opt-in and HTTP Basic authentication, with bounded streams and decoded image validation. The deployment examples provide Gunicorn and TLS proxy configuration for one shared session; tenant isolation is unavailable.",
     "The current XPBD contact path has no formal non-penetration guarantee like OGC/IPC: it projects end-point penetrations and clamps per-substep displacement. DAT is available only inside the optional Newton backend; OGC and pyuipc are not integrated, so a formal guarantee on the default path would require further work.",
     "The optional Newton VBD backend is experimental: its soft contacts still report residual penetration (4/480 and 24/1560 after 20 steps), the first run compiles Warp kernels for 1-2 minutes, and its energy numbers are not comparable with XPBD. The default XPBD path is unchanged. The extra is pinned to newton>=1.8,<1.10 on Python>=3.11 with warp-lang>=1.19."
   ],
@@ -1314,7 +1318,7 @@
     {
       "item": "make test all green (12 SPEC files)",
       "status": "PASS",
-      "note": "12 SPEC files + 5 regression files; 124 tests, 0 skip on the build host (warp/cv2/newton/flask installed, mediapipe absent)"
+      "note": "12 SPEC files + 5 regression files; 131 tests, 0 skip on the build host (warp/cv2/newton/flask installed, mediapipe absent)"
     },
     {
       "item": "README has three commands, non-promises, empty measured table",
@@ -1353,7 +1357,7 @@
   ],
   "measured_numbers": [],
   "local_benchmarks": {
-    "note": "Local-host engineering evidence for the optional engine backends. NOT the §17.10 target-hardware table; measured_numbers stays empty on purpose.",
+    "note": "Local-host snapshot as of 2026-11-24; benchmarks were not rerun for this change. NOT the §17.10 target-hardware table; measured_numbers stays empty on purpose.",
     "host": {
       "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU (8 GiB, sm_120)",
       "cuda_toolkit": "13.4",
@@ -1361,7 +1365,7 @@
       "python": "3.13.12"
     },
     "reproduce": "python scripts/bench_engines.py --out var/eval/bench.json (make bench) for per-step/render numbers; python scripts/bench_e2e.py --frames 300 --repeats 3 for the end-to-end A/B table",
-    "artifact": "var/eval/bench.json and var/eval/bench_e2e.json (git-ignored runtime outputs; the values below are the runs archived there, regenerate to re-verify)",
+    "artifact": "var/eval/bench.json and var/eval/bench_e2e.json (git-ignored runtime outputs; unavailable in the repository and must be regenerated)",
     "protocol": "fixed dt=1/60 s, 20 warmup steps, median of 3 repeats (min/max kept); host load causes +-30% run-to-run spread",
     "physics_steps_per_s_median": {
       "240_vertices": {
@@ -1398,6 +1402,7 @@
     "physics_crossover_vertices": "none observed: the Warp backend is faster at every measured size once per-step allocation and the energy-clamp rewrite landed (it was slower below ~300 vertices before)",
     "spec_8_step_budget": "Warp measures 5.27 ms/step at the 5936-vertex budget point, about 5% above the SPEC §8 '<=5 ms @ N=6000' figure, and 3.2x inside the 16.7 ms 60 Hz requirement. numpy measures 66 ms/step. The residual 5% is recorded, not tuned away.",
     "newton_vbd_local": {
+      "verification": "See PRODUCT.md section 6.1 for a comparable direct solver timing command; the original standalone Newton timing trace is unavailable.",
       "note": "Optional Newton 1.8 VBD backend, pattern geometry collapsed per panel, 2 iterations, DAT rigid-soft contact on, 20 steps after warmup, RTX 5060. Not the default path; soft contacts still report residual penetration.",
       "544_original_240_collapsed": {"ms_per_step": 4.91, "penetration": 4},
       "1560_original_780_collapsed": {"ms_per_step": 4.76, "penetration": 24},

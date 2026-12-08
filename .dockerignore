@@ -1,0 +1,12 @@
+.git
+.env*
+configs/local.yaml
+configs/local.yml
+var
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.venv
+build
+dist
+**/*.egg-info

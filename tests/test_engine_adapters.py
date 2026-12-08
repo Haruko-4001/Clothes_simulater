@@ -411,6 +411,49 @@ def test_fashn_generate_with_mocked_http(mock_cfg, monkeypatch):
     assert calls["polled"] >= 2
 
 
+@pytest.mark.parametrize("poll_interval, max_polls, expected_polls", [(3.0, 10, 1), (0.0, 2, 2)])
+def test_fashn_pending_job_respects_deadline_and_poll_cap(
+    mock_cfg, poll_interval, max_polls, expected_polls,
+):
+    from tryon.keyframe.tryon import FashnTryOn, TryonError
+
+    cfg = _engine_cfg(mock_cfg)
+    cfg.set("keyframe.fashn_api_key", "test-key")
+    cfg.set("keyframe.fashn_timeout_s", 5.0)
+    cfg.set("keyframe.fashn_poll_s", poll_interval)
+    cfg.set("keyframe.fashn_max_polls", max_polls)
+    backend = FashnTryOn(cfg)
+    elapsed = 0.0
+    timeouts = []
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def opener(request, timeout):
+        timeouts.append(timeout)
+        data = {"id": "job"} if request.full_url.endswith("/run") else {"status": "queued"}
+        return _FakeResponse(json.dumps(data).encode())
+
+    backend._clock = lambda: elapsed
+    backend._sleep = advance
+    backend._opener = opener
+    image = np.zeros((8, 8, 3), dtype=np.uint8)
+    req = KeyframeRequest(
+        req_id="kf_timeout", garment_asset_id="g_test", person_image=image,
+        garment_image=image, mask=np.ones((8, 8), dtype=np.uint8),
+        pose=make_body((8, 8)), enqueued_at_ms=0.0,
+    )
+    with pytest.raises(TryonError, match="FASHN") as exc:
+        backend.generate(req)
+    assert exc.value.code == "E_KF_TIMEOUT"
+    assert len(timeouts) == 1 + expected_polls
+    assert timeouts[0] == 5.0
+    if poll_interval:
+        assert elapsed == 5.0
+        assert timeouts[1] == 2.0
+
+
 class _FakeResponse:
     def __init__(self, payload: bytes):
         self._payload = payload

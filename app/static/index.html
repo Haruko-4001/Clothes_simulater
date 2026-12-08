@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>实时布料试穿 · Live Try-on</title>
+<style>
+  :root{--bg:#0f1216;--panel:#171c22;--line:#242c35;--fg:#e6edf5;--dim:#8b98a8;--accent:#4ea1ff;--ok:#3ddc97;--warn:#ffb454;--bad:#ff6b6b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,"Segoe UI",Roboto,"PingFang SC",sans-serif}
+  header{padding:14px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
+  header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.02em}
+  header .tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:2px 9px}
+  main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16px;max-width:1280px;margin:0 auto}
+  @media (max-width:880px){main{grid-template-columns:1fr}}
+  .stage{position:relative;background:#000;border:1px solid var(--line);border-radius:12px;overflow:hidden;aspect-ratio:16/9}
+  .stage img{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+  .badge{position:absolute;top:10px;left:10px;display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-size:11px;padding:3px 8px;border-radius:6px;background:rgba(10,14,18,.78);border:1px solid var(--line)}
+  .chip.ok{color:var(--ok);border-color:rgba(61,220,151,.35)}
+  .chip.warn{color:var(--warn);border-color:rgba(255,180,84,.35)}
+  .chip.bad{color:var(--bad);border-color:rgba(255,107,107,.35)}
+  aside{display:flex;flex-direction:column;gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .card h2{font-size:12px;margin:0 0 10px;color:var(--dim);font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+  .row{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:13px}
+  .row span:first-child{color:var(--dim)}
+  .row span:last-child{font-variant-numeric:tabular-nums;text-align:right}
+  .guide{font-size:12px;color:var(--warn);min-height:18px}
+  .drop{border:1px dashed var(--line);border-radius:10px;padding:16px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s}
+  .drop:hover,.drop.over{border-color:var(--accent);color:var(--accent)}
+  input[type=file]{display:none}
+  .hint{font-size:11px;color:var(--dim);margin-top:8px;line-height:1.45}
+  .spark{height:4px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:6px}
+  .spark>i{display:block;height:100%;background:var(--accent);width:0;transition:width .2s}
+</style></head>
+<body>
+<header>
+  <h1>实时布料试穿</h1>
+  <span class="tag" id="engineTag">engine</span>
+  <span class="tag">SPEC v2.0</span>
+</header>
+<main>
+  <section class="stage">
+    <img id="live" src="/stream" alt="live try-on stream">
+    <div class="badge">
+      <span class="chip" id="chipFraming">framing</span>
+      <span class="chip" id="chipMaterial">material</span>
+      <span class="chip" id="chipFps">fps</span>
+    </div>
+  </section>
+  <aside>
+    <div class="card">
+      <h2>取景 / Framing</h2>
+      <div class="row"><span>verdict</span><span id="vFraming">-</span></div>
+      <div class="row"><span>可见关键点</span><span id="vVis">-</span></div>
+      <div class="guide" id="vGuide"></div>
+    </div>
+    <div class="card">
+      <h2>资产 / Asset</h2>
+      <div class="row"><span>id</span><span id="vAsset">-</span></div>
+      <div class="row"><span>version</span><span id="vVersion">-</span></div>
+      <div class="row"><span>置信度</span><span id="vConf">-</span></div>
+      <div class="row"><span>材质状态</span><span id="vMaterial">-</span></div>
+      <div class="row"><span>附着/穿透</span><span id="vPhys">-</span></div>
+    </div>
+    <div class="card">
+      <h2>换一件衣服</h2>
+      <label class="drop" id="drop">
+        点击或拖入衣服图片
+        <input type="file" id="file" accept="image/*">
+      </label>
+      <div class="spark"><i id="bar"></i></div>
+      <div class="hint" id="swapHint">单张正面平铺图效果最好；背面由先验补全，HUD 会如实标注。</div>
+    </div>
+    <div class="card">
+      <h2>性能 / Timing</h2>
+      <div class="row"><span>display fps</span><span id="vFps">-</span></div>
+      <div class="row"><span>physics Hz</span><span id="vHz">-</span></div>
+      <div class="row"><span>p95 延迟</span><span id="vP95">-</span></div>
+    </div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function cls(el, ok){ el.className = 'chip ' + (ok ? 'ok' : 'warn'); }
+async function tick(){
+  try{
+    const r = await fetch('/api/status'); const s = await r.json();
+    if(!s.ready){ return; }
+    $('vFraming').textContent = s.framing.verdict;
+    $('vVis').textContent = (s.framing.visible_keypoint_ratio*100).toFixed(0) + '%';
+    $('vGuide').textContent = s.framing.guide_text || '';
+    $('chipFraming').textContent = 'framing: ' + s.framing.verdict;
+    cls($('chipFraming'), s.framing.verdict === 'OK');
+    $('chipMaterial').textContent = 'material: ' + s.material_state;
+    cls($('chipMaterial'), s.material_state === 'CALIBRATED');
+    const fps = s.timing.display_fps || 0;
+    $('chipFps').textContent = fps.toFixed(1) + ' fps';
+    cls($('chipFps'), fps >= 24);
+    $('vAsset').textContent = s.asset.id;
+    $('vVersion').textContent = 'v' + s.asset.version;
+    $('vConf').textContent = (s.asset.confidence.overall*100).toFixed(0) + '%';
+    $('vMaterial').textContent = s.material_state;
+    $('vPhys').textContent = s.physics.attached + ' / ' + s.physics.penetration;
+    $('vFps').textContent = fps.toFixed(1);
+    $('vHz').textContent = (s.timing.physics_hz||0).toFixed(1);
+    $('vP95').textContent = (s.timing.capture_to_display_ms_p95||0).toFixed(1) + ' ms';
+  }catch(e){}
+}
+setInterval(tick, 500); tick();
+const drop = $('drop'), file = $('file'), bar = $('bar'), hint = $('swapHint');
+drop.addEventListener('dragover', e=>{e.preventDefault();drop.classList.add('over')});
+drop.addEventListener('dragleave', ()=>drop.classList.remove('over'));
+drop.addEventListener('drop', e=>{e.preventDefault();drop.classList.remove('over');
+  if(e.dataTransfer.files.length) upload(e.dataTransfer.files[0]);});
+file.addEventListener('change', e=>{ if(e.target.files.length) upload(e.target.files[0]); });
+async function upload(f){
+  bar.style.width='15%'; hint.textContent='管线 A 重建资产中…';
+  const fd = new FormData(); fd.append('image', f);
+  try{
+    const r = await fetch('/api/garment', {method:'POST', body:fd});
+    const j = await r.json();
+    bar.style.width='100%';
+    hint.textContent = j.ok
+      ? `已切换：${j.asset.asset_id} · ${j.asset.mesh.n_vertices} 顶点 · G1 ${j.asset.g1_pass?'通过':'未通过'}`
+      : ('失败：' + (j.error||'unknown'));
+  }catch(e){ hint.textContent = '上传失败：' + e; }
+  setTimeout(()=>{bar.style.width='0'}, 1200);
+}
+fetch('/api/config').then(r=>r.json()).then(c=>{
+  $('engineTag').textContent = `${c.physics} · ${c.render} · ${c.geometry}`;
+}).catch(()=>{});
+</script>
+</body></html>

@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 import argparse
+from functools import cache
+from importlib.metadata import PackageNotFoundError, version
+from importlib.util import find_spec
 import os
+import platform
+import threading
 from pathlib import Path
 import sys
 
@@ -14,7 +19,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from tryon import SPEC_VERSION  # noqa: E402
-from tryon.config import load_config  # noqa: E402
+from tryon.config import Config, load_config  # noqa: E402
 from tryon.eval.report import build_report  # noqa: E402
 from tryon.factory import build  # noqa: E402
 from tryon.logging import dumps_json, setup_logging  # noqa: E402
@@ -105,40 +110,49 @@ def cmd_selfcheck(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_doctor(args: argparse.Namespace) -> int:
-    """Report, per capability, whether it can actually run on this machine.
+_PROBE_LOCK = threading.Lock()
 
-    Product-facing: a reviewer should be able to tell a working path from a
-    fallback path without reading code. Nothing here imports a heavy backend;
-    it only probes availability.
-    """
-    import importlib
-    import platform
 
-    cfg = load_config(args.mode, args.hardware, config_dir=args.config_dir)
+@cache
+def _dependency_probes() -> dict[str, dict]:
+    """Cache package discovery until process restart, without importing adapters."""
+    modules = {
+        "warp": "warp-lang",
+        "newton": "newton",
+        "pyuipc": "pyuipc",
+        "mediapipe": "mediapipe",
+        "cv2": "opencv-python-headless",
+        "flask": "Flask",
+    }
+    probes = {}
+    for module, distribution in modules.items():
+        if find_spec(module) is None:
+            probes[module] = {"available": False, "reason": f"{module} is not installed"}
+            continue
+        distributions = (distribution, "opencv-python") if module == "cv2" else (distribution,)
+        installed_version = "?"
+        for name in distributions:
+            try:
+                installed_version = version(name)
+                break
+            except PackageNotFoundError:
+                continue
+        probes[module] = {"available": True, "version": installed_version}
+    return probes
+
+
+def doctor_payload(
+    cfg: Config,
+    *,
+    active: dict[str, str] | None = None,
+    fallbacks: list[dict[str, str]] | None = None,
+) -> dict:
+    """Build the report without output or adapter construction."""
+    with _PROBE_LOCK:
+        probes = _dependency_probes()
 
     def probe(module: str) -> dict:
-        try:
-            mod = importlib.import_module(module)
-        except Exception as exc:  # noqa: BLE001 - capability probe
-            return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
-        # Prefer distribution metadata: Flask 3.1 deprecates ``__version__`` and
-        # reading it emits a DeprecationWarning. Fall back for cv2/warp, whose
-        # distribution names differ from their import names.
-        try:
-            from importlib.metadata import version as dist_version
-
-            version = dist_version(module)
-        except Exception:
-            version = getattr(mod, "__version__", "?")
-        return {"available": True, "version": str(version)}
-
-    def file_present(env_or_cfg: str | None) -> bool:
-        if not env_or_cfg:
-            return False
-        import os
-
-        return Path(os.path.expandvars(env_or_cfg)).exists()
+        return dict(probes[module])
 
     api_key = cfg.get("keyframe.fashn_api_key") or os.environ.get("FASHN_API_KEY")
     vendor = REPO_ROOT / "adapters_vendor"
@@ -180,10 +194,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "python_ok": sys.version_info < (3, 13),
                 "note": "mediapipe ships no CPython 3.13 wheels; use 3.10-3.12",
             },
-            "smplx": {
-                **probe("smplx"),
-                "model_files": file_present(cfg.get("perception.smplx_model_path")),
-            },
         },
         "pipeline_B_render": {
             "pil": "always available",
@@ -200,11 +210,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "product_shell": {
             "flask": probe("flask"),
-            "serve_entry": "app.serve:main (local development preview; no auth/TLS)",
+            "serve_entry": "app.serve:main (loopback preview / authenticated remote bind)",
         },
     }
 
-    payload = {
+    return {
         "spec_version": SPEC_VERSION,
         "host": {
             "python": platform.python_version(),
@@ -218,11 +228,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "geometry": cfg.get("asset.geometry"),
             "keyframe": cfg.get("keyframe.backend"),
             "grad": cfg.get("calibration.grad_backend"),
+            "active": active,
+            "fallbacks": [] if fallbacks is None else fallbacks,
         },
         "capabilities": capabilities,
         "verdict": "OK",
     }
-    print(dumps_json(payload, indent=2))
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    cfg = load_config(args.mode, args.hardware, config_dir=args.config_dir)
+    print(dumps_json(doctor_payload(cfg), indent=2))
     return 0
 
 

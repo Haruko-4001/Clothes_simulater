@@ -30,6 +30,7 @@ eval-report:
 bench:
 	$(PYTHON) scripts/bench_engines.py --out var/eval/bench.json
 
+# Local engine preview; see docker/DEPLOYMENT.md for CUDA image and WSGI.
 serve:
 	$(PYTHON) -m app.serve --physics-solver warp --render-backend opencv --geometry pattern
 

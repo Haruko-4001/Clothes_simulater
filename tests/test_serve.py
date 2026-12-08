@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 
 import numpy as np
 import pytest
@@ -233,3 +234,78 @@ def test_default_config_declares_serve_limits():
     cfg = load_config("mock", "rtx4090")
     assert int(cfg.get("serve.max_streams")) >= 1
     assert str(cfg.get("serve.log_path")).endswith("serve.jsonl")
+
+
+@pytest.mark.parametrize("flags", [[], ["--allow-remote"], ["--serve-token", "test-token"]])
+def test_remote_start_requires_opt_in_and_token(monkeypatch, flags):
+    monkeypatch.delenv("TRYON_SERVE_TOKEN", raising=False)
+
+    def unexpected_build(*args, **kwargs):
+        pytest.fail("startup must reject the bind before building the runner")
+
+    monkeypatch.setattr(serve, "build_app", unexpected_build)
+    assert serve.main(["--host", "0.0.0.0", *flags]) == 2
+
+
+def test_remote_start_authenticates_ui_upload_diagnostics_and_stream(monkeypatch):
+    from flask import Flask
+
+    monkeypatch.setenv("TRYON_SERVE_TOKEN", "test-token")
+    session = FakeSession()
+    events = []
+    session.start = lambda: events.append("start")
+    session.stop = lambda: events.append("stop")
+
+    def build(args, *, token):
+        return serve.create_app(session, host=args.host, token=token), session
+
+    def run(app, *, host, **kwargs):
+        assert host == "0.0.0.0"
+        client = app.test_client()
+        for path in ("/", "/api/config", "/api/doctor", "/stream"):
+            assert client.get(path).status_code == 401
+        assert client.post("/api/garment").status_code == 401
+        assert client.get("/healthz").status_code == 204
+        assert client.get("/api/config", auth=("tryon", "wrong")).status_code == 401
+        response = client.get("/api/config", auth=("tryon", "test-token"))
+        assert response.status_code == 200
+        assert response.get_json()["dev_only"] is False
+        assert client.get("/", auth=("tryon", "test-token")).status_code == 200
+
+    monkeypatch.setattr(serve, "build_app", build)
+    monkeypatch.setattr(Flask, "run", run)
+    assert serve.main(["--host", "0.0.0.0", "--allow-remote"]) == 0
+    assert events == ["start", "stop"]
+
+
+def test_doctor_cache_ignores_stdout_and_reports_live_selection(client_and_session, monkeypatch, capsys):
+    from app import cli
+
+    client, session = client_and_session
+    lookups = []
+    original = cli.find_spec
+
+    def noisy_find_spec(module):
+        print("unrelated stdout")
+        lookups.append(module)
+        return original(module)
+
+    cli._dependency_probes.cache_clear()
+    monkeypatch.setattr(cli, "find_spec", noisy_find_spec)
+    try:
+        first = client.get("/api/doctor").get_json()
+        session.cfg["physics.solver"] = "warp"
+        second = client.get("/api/doctor").get_json()
+        assert len(lookups) == len(set(lookups)) == 6
+        assert "unrelated stdout" in capsys.readouterr().out
+        assert first["capabilities"] == second["capabilities"]
+        assert "smplx" not in second["capabilities"]["pipeline_B_perception"]
+        assert second["selected"]["physics"] == "warp"
+        assert second["selected"]["active"] == session.active_backends()
+        assert second["selected"]["fallbacks"] == session.fallbacks()
+        assert cli.main(["doctor", "--mode", "mock"]) == 0
+        cli_report = json.loads(capsys.readouterr().out)
+        assert cli_report["capabilities"] == first["capabilities"]
+        assert cli_report["selected"]["mode"] == first["selected"]["mode"]
+    finally:
+        cli._dependency_probes.cache_clear()

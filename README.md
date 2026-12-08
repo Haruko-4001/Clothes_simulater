@@ -18,7 +18,7 @@ make serve          # 或 python -m app.serve --physics-solver warp --render-bac
 - 拖入衣服图片即换装（`/api/garment`：管线 A 在模拟线程外重建，安装时短暂加锁，视频流不冻结）
 - 能力自检（`/api/doctor` 与 `python -m app.cli doctor`）会逐项告诉你哪些后端在本机真的可用、哪些会回退 Stub，以及回退原因（`fallbacks`）
 
-> **边界**：`app/serve.py` 是**本机开发预览**，默认只绑定 `127.0.0.1`，没有鉴权、TLS 或限流；`/stream` 默认最多 2 路并发（`serve.max_streams`）。绑定非 loopback 地址时必须显式传 `--allow-remote`，且应放在生产 WSGI（如 gunicorn/waitress）+ 反向代理之后，在代理层做 TLS 与访问控制。
+> **部署边界**：默认在 `127.0.0.1` 提供本机预览。非 loopback 绑定要求 `--allow-remote` 和 `TRYON_SERVE_TOKEN`（也可用 `--serve-token`）；浏览器 HTTP Basic 用户名为 `tryon`。`/stream` 并发由 `serve.max_streams` 控制。TLS、请求限流与 WSGI 示例见 [部署说明](docker/DEPLOYMENT.md)。
 
 ## 三条命令
 
@@ -56,7 +56,7 @@ python -m app.main --frames 300 --physics-solver warp --render-backend opencv --
 
 `无 GPU / 无权重 / 无网络` 是**默认 mock 配置**的保证。显式选择 `--physics-solver warp` 或 `render.backend: opencv` 会加载本地库并初始化 CUDA（若可用），这在 mock 模式下同样生效；但**新后端从不引入权重下载或网络访问**。FASHN 关键帧是唯一的联网路径，见下文。
 
-**FASHN 前置条件**：`mode: real|hybrid` + `keyframe.backend: fashn` + API key（`configs/local.yaml`，已 git-ignore；或环境变量 `FASHN_API_KEY`）。启用后 `person_image` 与 `garment_image` 会被上传至 `api.fashn.ai`，本仓库不提供任何隐私或数据处理保证。
+**FASHN 前置条件**：`mode: real|hybrid` + `keyframe.backend: fashn` + API key（`configs/local.yaml`，已 git-ignore；或环境变量 `FASHN_API_KEY`）。启用后 `person_image` 与 `garment_image` 会被上传至 `api.fashn.ai`，使用前须取得上传授权并核对第三方的数据处理条款。提交、轮询和下载由 `KeyframeService` 后台线程执行，调用方须保持 `generate()` 在渲染线程之外。请求共享 `keyframe.fashn_timeout_s` 截止时间，最多轮询 `keyframe.fashn_max_polls` 次，网络失败直接结束该任务。urllib 的底层 DNS、重定向和套接字操作仍可能延迟 worker 退出，渲染线程独立推进。
 
 ### Windows
 
@@ -119,6 +119,8 @@ python scripts\make.py test
 
 ## 不可承诺清单
 
+- 公开匿名服务或多租户隔离。匿名 loopback 预览允许上传服装，诊断接口会披露本机 Python、平台、CUDA 可见性和凭据配置状态。公网部署需传输加密与访问控制，每个进程的会话由该进程的访问者共享。
+
 ```
 ✗ 首次拉扯即真实布料手感（Θ 是先验，需交互校准）
 ✗ 4K/60fps 与高细节布料同时成立
@@ -159,7 +161,7 @@ python scripts\make.py test
 
 `make eval-report` 只在 `mock_run_counters` 中输出 mock 框架计数，并把目标硬件表留为 TODO。§7 的全部指标实现集中在 `src/tryon/eval/metrics.py`，由 `eval/report.py` 接线；调用方提供真值时经 `evaluate_ground_truth()` 计算并放入 `synthetic_validation`，`measured_numbers` 恒为空。
 
-> 口径说明：mock 框架计数不构成 §2.1 的目标硬件性能声明。`display_fps` / `physics_hz` 在纯 Python stub 下不等于规格目标，按附录 F 不得自行调整，已作为 **AMBIGUITY** 登记在 `STRUCTURED_REPORT.json` 中请求裁决（mock 口径是否豁免）。
+> 口径说明：mock 框架计数不构成 §2.1 的目标硬件性能声明。`display_fps` / `physics_hz` 在纯 Python stub 下不等于规格目标，按附录 F 不得自行调整，项目所有者已于 2026-11-24 裁决，记录见 `STRUCTURED_REPORT.json` 的 A1。
 
 ## 已实现 / 未实现（诚实声明）
 
@@ -170,7 +172,7 @@ python scripts\make.py test
 | 层 | 新后端 | 配置 / CLI | 状态 |
 |---|---|---|---|
 | 物理 | **Warp XPBD**（`physics/warp_solver.py`，CUDA 或 CPU，无权重无网络；可选 hash-grid 顶点自碰撞） | `physics.solver: warp` 或 `--physics-solver warp` | 已实现 + 测试 |
-| 物理 | **Newton VBD（实验）**（`physics/newton_solver.py`：VBD + DAT 刚软接触；双面壳按缝制面板塌缩；缺依赖自动回退） | `physics.solver: newton_vbd` + `pip install -e ".[newton]"` | 可选，已接入；544 顶点约 4.9 ms/步；软接触仍有少量穿透，默认不启用 |
+| 物理 | **Newton VBD（实验）**（`physics/newton_solver.py`：VBD + DAT 刚软接触；双面壳按缝制面板塌缩；缺依赖自动回退） | `physics.solver: newton_vbd` + `pip install -e ".[newton]"` | 可选，已接入；544 顶点约 4.9 ms/步（截至 2026-11-24 的本机快照，本轮未重跑，见 [Newton 复核命令](PRODUCT.md#newton-reproduction)）；软接触仍有少量穿透，默认不启用 |
 | 渲染 | **OpenCV 光栅化**（`render/cv2_render.py`，逐面 `fillConvexPoly` + AA，规避 fillPoly 的 even-odd 重叠空洞） | `render.backend: opencv` 或 `--render-backend opencv` | 已实现 + 测试 |
 | 感知 | **MediaPipe Body/Hand**（33→17 关节映射、D12 时序平滑、单目深度先验为已声明局限） | `mode: real/hybrid`（mediapipe 缺失自动回退 Stub） | 已实现 |
 | 关键帧 | **FASHN v1 REST 客户端**（提交+轮询+下载+差异掩膜；缺 API key 自动回退 Stub） | `keyframe.backend: fashn` + `FASHN_API_KEY` | 已实现 + mock-HTTP 测试 |
@@ -181,7 +183,9 @@ python scripts\make.py test
 
 全部新后端遵循既有 Protocol/工厂模式：依赖缺失或**初始化期运行时失败**时 `异常 → E_ADAPTER_FALLBACK → Stub`，主循环不会因某个后端不可用而崩溃。warp/cv2 为可选本地依赖，不含权重、不访问网络。
 
-**本机实测基准**（RTX 5060 Laptop 8GB / warp-lang 1.19 / CUDA 13.4）。复现命令：
+<a id="local-benchmark-snapshot"></a>
+
+**截至 2026-11-24 的本机快照，本轮未重跑**（RTX 5060 Laptop 8GB / warp-lang 1.19 / CUDA 13.4）。下文历史值的复现命令：
 
 ```bash
 python scripts/bench_engines.py --out var/eval/bench.json     # 或 make bench
@@ -211,16 +215,20 @@ python scripts/bench_engines.py --out var/eval/bench.json     # 或 make bench
 ```bash
 python -m app.main --frames 300 --headless --log var/logs/ab.jsonl --no-calibration \
   --width 1920 --height 1080 --mesh-resolution 28 20
-# 追加 --physics-solver warp --render-backend opencv --geometry silhouette 即 P0 栈
+# 每组重复三次。追加 --physics-solver warp --render-backend opencv --geometry silhouette 即 P0 栈
+# 当前自动 A/B 脚本默认在两组共用 silhouette，以隔离几何因素
+python scripts/bench_e2e.py --frames 300 --repeats 3
 ```
 
 结论与边界：
 - Warp 全规模领先（此前小网格更慢的问题已随每步固定开销的消除而消失）。在 `max_vertices: 6000` 预算点（5936 顶点）为 **12.6×，5.27 ms/步**——`190 步/s` 是 60 Hz 需求的 3.2 倍；相对 SPEC §8 的「≤5 ms @ N=6000」仍高约 5%，这一差额如实保留、未用调参抹平。
 - 端到端 p95 从 77.5 ms 降到 44.5 ms，**在 ≤100 ms 界内且有 55% 余量**；display_fps 25.5 仍略低于 30 目标，剩余瓶颈是 1080p 合成相机与 HUD（各约 7–12 ms），已不属于物理/渲染引擎层。
-- 数字随主机负载波动（同配置重复运行可见 ±30%），因此以中位数 + min/max 呈现，并附脚本与产物 `var/eval/bench.json`。
-- 本轮修掉并防回归的两个真实性能缺陷（均有测试锁定）：
+- 数字随主机负载波动（历史同配置重复运行可见 ±30%）。运行脚本可重新生成 `var/eval/bench.json` 和 `var/eval/bench_e2e.json`，两者是 Git 忽略的运行时产物，仓库内不可查。
+- 该快照对应的两个性能修复（均有测试锁定）：
   1. 能量钳位曾用 40 步二分，每步调用 `elastic_energy` 43 次、占约 85% 物理时间 → 改为闭式二次型 + 预分配缓冲的单次向量化搜索（`_contract_scale`），最终能量仍由 float64 精确复核，§7 能量不变式不变。
   2. 每步重复分配 10 个设备数组、每轮迭代额外一次清零内核 → 改为持久缓冲 + `_apply_delta_kernel` 内联清零。
+
+`doctor` 的依赖字段来自包发现，不初始化后端。依赖结果随进程重启刷新，HTTP `selected.active` 与 `selected.fallbacks` 来自运行中会话。当前实现没有 SMPL-X 拟合入口，已移除旧配置键。
 
 **未实现（Real 适配器，均回退 Stub 并记 `E_ADAPTER_FALLBACK`）**：SewFormer / GarmentRec / InstantMesh 真实几何、SMPL-X β/θ 网格拟合、WiLoR / HaMeR 手部、DiffCloth 求解器（管线 C 已由 warp_grad 提供反传梯度）、3DGS 真实渲染、本地 CatVTON / IDM-VTON / OmniTry / Leffa（NC 许可，未捆绑）、VTON 360 / TryOnCrafter（代码未公开/仅设计参考）、点-三角自碰撞（现为顶点级 hash-grid 近似，`physics.self_collision` 门控）。逐文件状态、各 Phase 验收结果、歧义裁决请求与许可证标记见 **[`STRUCTURED_REPORT.json`](STRUCTURED_REPORT.json)**（SPEC 附录 G 要求的交付物）。
 

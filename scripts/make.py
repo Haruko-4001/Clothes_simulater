@@ -59,6 +59,7 @@ def command_for(target: str, env: Mapping[str, str]) -> list[str]:
         ]
     if target == "bench":
         return [py, "scripts/bench_engines.py", "--out", "var/eval/bench.json"]
+    # Local engine preview; see docker/DEPLOYMENT.md for CUDA image and WSGI.
     if target == "serve":
         return [py, "-m", "app.serve", "--physics-solver", "warp",
                 "--render-backend", "opencv", "--geometry", "pattern"]

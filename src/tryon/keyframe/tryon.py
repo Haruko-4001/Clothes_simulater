@@ -12,13 +12,14 @@ import os
 import queue
 import threading
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from ..config import Config
+from ..config import Config, load_config
 from ..types import KeyframeRequest, KeyframeResult, TryonError
 
 
@@ -102,33 +103,62 @@ class FashnTryOn:
     Privacy: generate() uploads the person frame and the garment image to
     api.fashn.ai. There is no offline mode for this backend.
 
-    ``_opener`` / ``_sleep`` are injectable for tests; no other network
-    plumbing exists.
+    Call generate() only from a worker such as KeyframeService, off the
+    render thread. The opener, sleep and clock are injectable for tests.
     """
 
     BASE_URL = "https://api.fashn.ai/v1"
 
     def __init__(self, cfg: Config | None = None) -> None:
-        self.cfg = cfg
-        api_key = None
-        if cfg is not None:
-            api_key = cfg.get("keyframe.fashn_api_key")
-        if not api_key:
-            api_key = os.environ.get("FASHN_API_KEY")
+        self.cfg = cfg if cfg is not None else load_config()
+        api_key = self.cfg.get("keyframe.fashn_api_key") or os.environ.get("FASHN_API_KEY")
         if not api_key:
             raise ImportError(
                 "FASHN API key missing: set keyframe.fashn_api_key in "
                 "configs/local.yaml (git-ignored) or export FASHN_API_KEY"
             )
         self._api_key = str(api_key)
-        self._timeout_s = float(cfg.get("keyframe.fashn_timeout_s", 120.0)) if cfg else 120.0
-        self._poll_s = float(cfg.get("keyframe.fashn_poll_s", 2.0)) if cfg else 2.0
-        self._category = str(cfg.get("keyframe.fashn_category", "tops")) if cfg else "tops"
+        self._timeout_s = float(self.cfg.require("keyframe.fashn_timeout_s"))
+        self._poll_s = float(self.cfg.require("keyframe.fashn_poll_s"))
+        self._max_polls = int(self.cfg.require("keyframe.fashn_max_polls"))
+        self._category = str(self.cfg.require("keyframe.fashn_category"))
+        if (not math.isfinite(self._timeout_s) or self._timeout_s <= 0
+                or not math.isfinite(self._poll_s) or self._poll_s < 0
+                or self._max_polls < 1):
+            raise ValueError("FASHN requires a positive timeout and poll limit, and a nonnegative interval")
         self._opener = urllib.request.urlopen
         self._sleep = time.sleep
+        self._clock = time.monotonic
 
-    # ------------------------------------------------------------------
-    def _request(self, url: str, payload: dict | None = None) -> dict:
+    def _remaining(self, deadline: float) -> float:
+        remaining = deadline - self._clock()
+        if remaining <= 0:
+            raise TryonError("E_KF_TIMEOUT", "FASHN request deadline exceeded")
+        return remaining
+
+    def _read(self, request: urllib.request.Request, deadline: float) -> bytes:
+        try:
+            with self._opener(request, timeout=self._remaining(deadline)) as response:
+                read_chunk = getattr(response, "read1", None)
+                if read_chunk is None:  # minimal injected transport
+                    data = response.read()
+                else:
+                    buffer = io.BytesIO()
+                    while True:
+                        self._remaining(deadline)
+                        chunk = read_chunk(io.DEFAULT_BUFFER_SIZE)
+                        if not chunk:
+                            break
+                        buffer.write(chunk)
+                    data = buffer.getvalue()
+        except (TimeoutError, urllib.error.URLError) as exc:
+            if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+                raise TryonError("E_KF_TIMEOUT", "FASHN network operation timed out") from exc
+            raise
+        self._remaining(deadline)
+        return data
+
+    def _request(self, url: str, deadline: float, payload: dict | None = None) -> dict:
         data = None if payload is None else json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -139,8 +169,7 @@ class FashnTryOn:
             },
             method="GET" if data is None else "POST",
         )
-        with self._opener(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return json.loads(self._read(req, deadline))
 
     @staticmethod
     def _png_data_url(image: np.ndarray) -> str:
@@ -151,21 +180,21 @@ class FashnTryOn:
 
     # ------------------------------------------------------------------
     def generate(self, req: KeyframeRequest) -> KeyframeResult:
+        deadline = self._clock() + self._timeout_s
         payload = {
             "model_image": self._png_data_url(req.person_image),
             "garment_image": self._png_data_url(req.garment_image),
             "category": self._category,
         }
-        job = self._request(f"{self.BASE_URL}/run", payload)
+        job = self._request(f"{self.BASE_URL}/run", deadline, payload)
         job_id = str(job.get("id", ""))
         if not job_id:
             raise TryonError("E_KF_TIMEOUT", "FASHN returned no job id")
 
-        deadline = time.monotonic() + self._timeout_s
         output_url = None
-        while time.monotonic() < deadline:
-            self._sleep(self._poll_s)
-            status = self._request(f"{self.BASE_URL}/run/{job_id}")
+        for _ in range(self._max_polls):
+            self._sleep(min(self._poll_s, self._remaining(deadline)))
+            status = self._request(f"{self.BASE_URL}/run/{job_id}", deadline)
             state = str(status.get("status", ""))
             if state == "completed":
                 outputs = status.get("output") or []
@@ -180,9 +209,9 @@ class FashnTryOn:
         if output_url is None:
             raise TryonError("E_KF_TIMEOUT", f"FASHN job {job_id} did not finish in time")
 
-        with self._opener(urllib.request.Request(output_url), timeout=60) as resp:
-            arr = np.asarray(bytearray(resp.read()), dtype=np.uint8)
-        image = np.asarray(Image.open(io.BytesIO(arr.tobytes())).convert("RGB"))
+        data = self._read(urllib.request.Request(output_url), deadline)
+        image = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
+        self._remaining(deadline)
         image = _fit_to(image, np.asarray(req.person_image))
 
         person = np.asarray(req.person_image)
